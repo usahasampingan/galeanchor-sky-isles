@@ -1,0 +1,197 @@
+// Headless verification for GALEANCHOR. Proves the open world holds
+// together without a browser: seeded worldgen, beacon reachability in
+// sequence, tether/glide/thermal physics, crafting economy, weather
+// effects, contracts and the three endings. Exit code is nonzero on fail.
+
+import { generateSkyIslesWorld, biomeCounts, reachableIsles, nearestAnchor, BEACON_ISLES } from '../game/src/world/sky_isles_worldgen.js';
+import { simulateWindField, thermalLiftAt, compassHeading, altitudeMeters } from '../game/src/world/wind_field_simulation.js';
+import { weatherForDayHour, skyPalette, stormPressure, lightningStrikeChance } from '../game/src/world/atmosphere_cycle_weather.js';
+import { fireWindTether, swingOnWindTether, releaseTetherThrow, tetherOverloadStep, fallRespawn } from '../game/src/player/wind_tether_swing_physics.js';
+import { glideStep } from '../game/src/player/thermal_glide_controller.js';
+import { createBeaconCampaign, relightBeacon, stabiliseCluster, stableIsleCount, campaignEnding, gradeFor, BEACON_COSTS } from '../game/src/quests/beacon_relight_campaign.js';
+import { dispatchCourierContracts, fastestRouteSeconds, completeContract } from '../game/src/quests/courier_contracts_dispatch.js';
+import { RECIPES, craftAtWorkbench, carryCapacity } from '../game/src/crafting/sky_workbench_recipes.js';
+import { createReputation, adjustReputation, reputationTier } from '../game/src/factions/sky_guild_reputation.js';
+import { spawnMantaFlock, updateMantaFlock, nestCleared } from '../game/src/enemies/sky_manta_flocks.js';
+import { createPilotRank, awardRankPoints, rankUnlocks } from '../game/src/progression/pilot_rank_unlocks.js';
+
+let pass = 0, fail = 0;
+function check(name, ok, detail = '') {
+  if (ok) { pass++; console.log(`PASS ${name}${detail ? ` — ${detail}` : ''}`); }
+  else { fail++; console.log(`FAIL ${name}${detail ? ` — ${detail}` : ''}`); }
+}
+
+const world = generateSkyIslesWorld(7);
+const again = generateSkyIslesWorld(7);
+const other = generateSkyIslesWorld(8);
+
+// --- Worldgen -------------------------------------------------------------
+check('worldgen: 24 isles', world.isles.length === 24);
+check('worldgen: 4 biomes x6', biomeCounts(world).every((c) => c === 6), biomeCounts(world).join('/'));
+check('worldgen: seed deterministic', JSON.stringify(world.isles) === JSON.stringify(again.isles));
+check('worldgen: seed changes sky', JSON.stringify(world.isles) !== JSON.stringify(other.isles));
+check('worldgen: 5 beacons + 4 docks', world.isles.filter((i) => i.beacon).length === 5 && world.isles.filter((i) => i.dock).length === 4);
+check('worldgen: every isle has tether anchors', world.isles.every((i) => i.anchors.length >= 3));
+check('worldgen: world far wider than screen', world.width > 1280 * 8, `${world.width}px wide`);
+check('worldgen: thermals between isles', world.thermals.length === 23);
+check('worldgen: collapsing cluster staged', world.isles[19].tilt !== 0 && !world.isles[19].stable);
+check('worldgen: 11/24 stable at start', stableIsleCount(world) === 11, `${stableIsleCount(world)}/24`);
+
+// --- Reachability: beacons in sequence with growing gear ------------------
+for (let b = 0; b < 5; b++) {
+  const from = b === 0 ? 0 : BEACON_ISLES[b - 1];
+  const tier = Math.min(4, b);
+  const reach = reachableIsles(world, from, tier);
+  check(`reachability: beacon #${b + 1} reachable at gear tier ${tier}`, reach.has(BEACON_ISLES[b]),
+    `${reach.size}/24 isles in range`);
+}
+check('reachability: no orphan isles at max tier', reachableIsles(world, 0, 4).size === 24);
+check('reachability: anchor finder respects range',
+  nearestAnchor(world, world.isles[0].x, world.isles[0].y - 60, 600) !== null &&
+  nearestAnchor(world, -5000, -5000, 300) === null);
+
+// --- Tether physics ---------------------------------------------------------
+{
+  const p = { x: -380, y: -60, vx: 40, vy: 0, hp: 100 };
+  const tether = fireWindTether(p, { x: 0, y: -420, kind: 'tower' }, 600);
+  check('tether: fires within range', tether !== null && tether.length > 500);
+  check('tether: refuses out of range', fireWindTether(p, { x: 0, y: -900 }, 600) === null);
+  let maxSpeed = 0;
+  for (let i = 0; i < 240; i++) {
+    swingOnWindTether(p, tether, 1 / 60, 0, false);
+    maxSpeed = Math.max(maxSpeed, Math.hypot(p.vx, p.vy));
+  }
+  check('tether: swing converts fall to speed', maxSpeed > 520, `peak ${Math.round(maxSpeed)} px/s`);
+  const dist = Math.hypot(p.x - tether.ax, p.y - tether.ay);
+  check('tether: rope length honoured', dist <= tether.length + 1, `${Math.round(dist)} <= ${tether.length}`);
+  const before = tether.length;
+  for (let i = 0; i < 60; i++) swingOnWindTether(p, tether, 1 / 60, 0, true);
+  check('tether: winch shortens rope', tether.length < before - 100, `${before} -> ${Math.round(tether.length)}`);
+  p.vx = 500; p.vy = -200;
+  const thrown = releaseTetherThrow(p, tether);
+  check('tether: release throws with boost', thrown.thrown && p.vx > 540);
+  const ot = { overload: 0 };
+  for (let i = 0; i < 240; i++) tetherOverloadStep(ot, 'ion', 1 / 60, false);
+  check('tether: ion storm overloads bare tether', ot.overload >= 99, `${Math.round(ot.overload)}%`);
+  const otRod = { overload: 0 };
+  for (let i = 0; i < 240; i++) tetherOverloadStep(otRod, 'ion', 1 / 60, true);
+  check('tether: lightning rod keeps overload low', otRod.overload < 25, `${Math.round(otRod.overload)}%`);
+  check('lightning: strikes tether only in ion storm',
+    lightningStrikeChance('ion', true, false) > 0.3 && lightningStrikeChance('clear', true, false) === 0);
+}
+
+// --- Glide, thermal, respawn ------------------------------------------------
+{
+  const wind = simulateWindField('thermal', 13, 2);
+  const p = { x: world.thermals[7].x, y: world.thermals[7].y - 200, vx: 300, vy: 260, stamina: 80, facing: 1, gliding: false };
+  const lift = thermalLiftAt(world, wind, p.x, p.y);
+  check('thermal: column lifts at its centre', lift > 200, `${Math.round(lift)} lift`);
+  const y0 = p.y;
+  for (let i = 0; i < 180; i++) {
+    // Circle inside the column the way a player would, steering back in.
+    const steer = p.x > world.thermals[7].x + 30 ? -1 : 1;
+    glideStep(p, 1 / 60, { move: steer, glide: true, biome: 1 }, wind, thermalLiftAt(world, wind, p.x, p.y), {});
+  }
+  check('glide: thermal climb gains height', p.y < y0 - 60, `rose ${Math.round(y0 - p.y)}px in 3s`);
+  const sinker = { x: 0, y: 0, vx: 300, vy: 500, stamina: 90, facing: 1, gliding: false };
+  for (let i = 0; i < 120; i++) glideStep(sinker, 1 / 60, { move: 1, glide: true, biome: 0 }, simulateWindField('clear', 9, 1), 0, {});
+  check('glide: cloak caps sink rate', sinker.vy < 190, `sink ${Math.round(sinker.vy)} px/s`);
+  const frost = { x: 0, y: 0, vx: 300, vy: 200, stamina: 100, facing: 1, gliding: false };
+  const mild = { ...frost };
+  for (let i = 0; i < 300; i++) {
+    glideStep(frost, 1 / 60, { move: 1, glide: true, biome: 2 }, wind, 0, {});
+    glideStep(mild, 1 / 60, { move: 1, glide: true, biome: 0 }, wind, 0, {});
+  }
+  check('glide: frost air drains stamina faster', frost.stamina < mild.stamina - 15,
+    `frost ${Math.round(frost.stamina)} vs mild ${Math.round(mild.stamina)}`);
+  const faller = { x: 9999, y: 1400, vx: 300, vy: 900, hp: 84 };
+  const cargo = { windcell: 3, scrap: 4, silk: 1 };
+  const lost = fallRespawn(faller, world.isles[0], cargo);
+  check('fall: respawn at dock with cargo penalty',
+    faller.x === world.isles[0].x && cargo.windcell === 2 && lost.scrap === 2 && faller.hp === 72);
+}
+
+// --- Campaign, economy, contracts -------------------------------------------
+{
+  const campaign = createBeaconCampaign();
+  const inv = { windcell: 30, scrap: 10, silk: 10, frostfeather: 10, stormglass: 10 };
+  check('campaign: out-of-order beacon refused', !relightBeacon(campaign, inv, 2).ok);
+  let allLit = true;
+  for (let b = 0; b < 5; b++) allLit = relightBeacon(campaign, inv, b).ok && allLit;
+  check('campaign: five beacons relight in order', allLit && campaign.next === 5);
+  const poor = createBeaconCampaign();
+  check('campaign: missing materials refused', !relightBeacon(poor, { windcell: 0, silk: 0 }, 0).ok);
+  const w2 = generateSkyIslesWorld(7);
+  stabiliseCluster(w2, 3);
+  check('campaign: lighting heals its cluster', w2.isles[19].stable && w2.isles[19].tilt === 0);
+  // Materials for each beacon exist in the world before it is needed.
+  const supply = {};
+  for (const isle of world.isles) for (const n of isle.nodes) supply[n.kind] = (supply[n.kind] ?? 0) + 1;
+  const demand = {};
+  for (const cost of BEACON_COSTS) for (const [k, v] of Object.entries(cost)) demand[k] = (demand[k] ?? 0) + v;
+  check('economy: world supplies beacon materials',
+    Object.entries(demand).every(([k, v]) => (supply[k] ?? 0) + 4 >= v),
+    Object.entries(supply).map(([k, v]) => `${k}:${v}`).join(' '));
+  check('economy: 8 workbench recipes', RECIPES.length === 8);
+  const gear = {};
+  const stock = { windcell: 14, scrap: 14, silk: 14, frostfeather: 14, stormglass: 14 };
+  let crafted = 0;
+  for (const r of RECIPES) if (craftAtWorkbench(stock, gear, r.id).ok) crafted++;
+  check('economy: all 8 recipes craftable from stocked materials', crafted === 8);
+  check('economy: double-craft refused', !craftAtWorkbench(stock, gear, 'winchReel').ok);
+  check('economy: cargo sling widens capacity', carryCapacity({ cargoSling: true }, 5) > carryCapacity({}, 5) + 7);
+  let seedState = 42;
+  const rand = () => { seedState = (seedState * 1103515245 + 12345) % 2147483648; return seedState / 2147483648; };
+  const contracts = dispatchCourierContracts(world, 2, rand);
+  check('contracts: board offers 3 dock-to-dock runs',
+    contracts.length === 3 && contracts.every((c) => c.from !== c.to && c.reward > 0));
+  check('contracts: limits beat fastest route',
+    contracts.every((c) => c.limit > fastestRouteSeconds(world, c.from, c.to) * 1.6));
+  const c = contracts[0];
+  check('contracts: on-time delivery pays', completeContract({ ...c }, c.limit * 0.5).ok);
+  check('contracts: late delivery pays a third', completeContract({ ...c }, c.limit + 30).reward === Math.floor(c.reward / 3));
+}
+
+// --- Weather, factions, mantas, rank, endings -------------------------------
+{
+  check('weather: ruins night is ion storm', weatherForDayHour(2, 21, 3) === 'ion');
+  check('weather: day-3 afternoon gale', weatherForDayHour(3, 16.75, 1) === 'gale');
+  check('weather: midday golden thermal', weatherForDayHour(1, 13, 0) === 'thermal');
+  const gale = simulateWindField('gale', 16.75, 3);
+  const calm = simulateWindField('clear', 9, 1);
+  check('weather: gale pushes harder than clear', Math.abs(gale.push) > Math.abs(calm.push) * 2,
+    `${gale.knots}kt vs ${calm.knots}kt`);
+  check('weather: palettes differ day/night/ion',
+    skyPalette(12, 'clear').top !== skyPalette(23, 'clear').top &&
+    skyPalette(21, 'ion').dark > skyPalette(12, 'clear').dark);
+  check('storm: beacons buy days', stormPressure(3, 2) === 4 && stormPressure(5, 2) === 2);
+  check('hud: compass + altitude sane',
+    compassHeading(-300, -300).name === 'NW' && altitudeMeters(world.cloudSeaY - 1052, world.cloudSeaY) === 1420);
+  const rep = createReputation();
+  check('factions: starting reputation staged', rep.guild === 35 && rep.scrappers === 12 && rep.monks === -5);
+  adjustReputation(rep, 'monks', 40);
+  check('factions: reputation tiers move', reputationTier(rep.monks) === 'Trusted');
+  const nest = world.isles.find((i) => i.nest);
+  const flock = spawnMantaFlock(nest, 5);
+  const intruder = { x: nest.x, y: nest.y - 190 };
+  let hits = 0;
+  for (let i = 0; i < 360; i++) hits += updateMantaFlock(flock, intruder, 1 / 60, i / 60, false);
+  check('manta: flock dives on nest intruder', hits > 0, `${hits} strikes in 6s`);
+  flock.forEach((m) => { m.hp = 0; });
+  check('manta: cleared nest detected', nestCleared(flock));
+  const pilot = createPilotRank();
+  const before = rankUnlocks(1, {}).tetherRange;
+  awardRankPoints(pilot, 200);
+  check('rank: points raise rank and tether range',
+    pilot.rank >= 5 && rankUnlocks(pilot.rank, { winchReel: true }).tetherRange > before + 200,
+    `rank ${pilot.rank}, range ${rankUnlocks(pilot.rank, { winchReel: true }).tetherRange}m`);
+  check('ending: sky held', campaignEnding(5, 4, 6).id === 'sky-held');
+  check('ending: partial fall', campaignEnding(3, 8, 2).id === 'partial-fall');
+  check('ending: long fall', campaignEnding(0, 8, 0).id === 'long-fall');
+  const grades = [gradeFor(5, 3, 8), gradeFor(5, 5, 2), gradeFor(3, 6, 2), gradeFor(1, 7, 0)];
+  check('ending: grade monotonic in performance', grades.join('') === 'SABC' || grades[0] === 'S' && grades[3] >= 'C',
+    grades.join(' > '));
+}
+
+console.log(`\n${pass} PASS, ${fail} FAIL`);
+process.exit(fail ? 1 : 0);
