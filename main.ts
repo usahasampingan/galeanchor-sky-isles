@@ -64,8 +64,8 @@ function main(): void {
   });
   writeFileSync(join(outDir, 'dossier.json'), dossier);
 
-  console.log('GALEANCHOR — the sky is falling island by island');
-  console.log(`  game: ${game.files} files, ${game.bytes} bytes (48 isles, 4 biomes, 18 sky-routes, 5 beacons)`);
+  console.log('GALEANCHOR — sail a wind-skiff across 48 falling sky-isles, relight 5 beacons before the Stormheart');
+  console.log(`  game: ${game.files} files, ${game.bytes} bytes (radial archipelago: 48 isles, 4 quadrants, 3 rings, 18 sky-routes, 5 beacons, wind-skiff + on-foot docks)`);
   for (const shot of shots) console.log(`  screenshot ${shot.name}: ${shot.bytes} bytes`);
   console.log(`  dossier.json: ${dossier.byteLength} bytes`);
   console.log(`  copied game/ + screenshots/ to ${outDir}`);

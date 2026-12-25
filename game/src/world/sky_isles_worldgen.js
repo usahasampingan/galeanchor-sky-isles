@@ -1,7 +1,12 @@
-// GALEANCHOR world generation: 48 floating isles in 4 biomes (12 each),
-// fully seeded. The same seed always rebuilds the same sky, so the 18
-// named sky-routes, the beacons and the courier chart match between
-// sessions and the headless verifier.
+// GALEANCHOR world generation: a RADIAL archipelago. 48 floating isles
+// in 4 biome quadrants (12 each) ring the Stormheart vortex at the
+// centre of the sky — three rings per quadrant (outer, middle, inner),
+// so the courier sails a spiral inward: Verdant SW -> Amber NW ->
+// Frost NE -> Storm SE -> the fifth beacon beside the vortex itself.
+// Every isle carries true chart coordinates (mapX/mapZ, angle, ring,
+// altitude) for the top-down sky chart and radar, plus an unwrapped
+// side-view travel coordinate (x/y) the tether, glide and wind-skiff
+// physics fly along. Same seed, same sky, every session.
 
 import { chartSkyAtlasRoutes } from './sky_atlas_routes.js';
 
@@ -12,29 +17,38 @@ export const BIOMES = [
   { id: 'storm', name: 'Stormheart Ruins', grass: '#6a5f8f', rock: '#463d5e', dark: '#2c2642', accent: '#c792ff', resource: 'stormglass' },
 ];
 
-// 48 named landmarks, 12 per biome: docks, beacons, nests and the
-// in-between places a courier navigates by.
+// 48 named landmarks, 12 per biome quadrant: docks, beacons, nests and
+// the in-between places a courier navigates by.
 const ISLE_NAMES = [
-  // Verdant Mesas
+  // Verdant Mesas (south-west quadrant)
   'Port Lumen', 'Kitefall Meadow', 'Gullrest', 'Sister Mesa', 'Beacon One — Verdant', 'Tetherpost Nine',
   'Cloverstep Hollow', 'Larkspur Reach', 'Bramblewick Dock', 'Honeywind Terraces', 'Manta Perch', 'Verdant Gate',
-  // Amber Spires
+  // Amber Spires (north-west quadrant)
   'Cinder Steps', 'Cinder Dock', 'Rotor Hollow', 'The Long Anvil', 'Beacon Two — Amber', 'Copperveil Shelf',
   'Sunforge Terraces', 'Windmill Crown', 'Brasswing Dock', 'Ember Shelf', 'Manta Roost', 'Amber Gate',
-  // Frost-Cloud Peaks
+  // Frost-Cloud Peaks (north-east quadrant)
   'Rime Steps', 'Rime Harbor', 'Glasspine', 'Hushfall', 'Beacon Three — Frost', 'Pale Lantern',
   'Aurora Shelf', 'Frostfeather Roost', 'Shiver Dock', 'Icicle Choir', 'Whiteout Hollow', 'Frost Gate',
-  // Stormheart Ruins
+  // Stormheart Ruins (south-east quadrant, around the vortex)
   'Monk Steps', 'Iron Choir', 'Broken Halo', 'Tempest Shrine', 'Beacon Four — Storm', 'Sundered Steps',
   'Stormglass Shelf', 'Roost of Teeth', 'Last Lantern Dock', 'Violet Ruins', 'Stormheart Approach', 'Beacon Five — Stormheart',
 ];
 
-// Beacon isles sit at the heart of each biome stretch; the fifth waits in
-// the ruins under the Stormheart itself.
 export const BEACON_ISLES = [4, 16, 28, 40, 47];
 export const DOCK_ISLES = [0, 8, 13, 20, 25, 32, 37, 44];
 export const ISLES_PER_BIOME = 12;
 export const CLOUD_SEA_Y = 980;
+
+// Quadrant start angles in chart space (mapX east, mapZ south, degrees
+// clockwise from east on the chart). Each quadrant spans ~78 degrees,
+// leaving a gate gap between biomes where the long-haul routes cross.
+export const QUADRANT_START_DEG = [96, 186, 276, 6]; // SW, NW, NE, SE
+export const RING_RADII = [3900, 2900, 1900]; // outer, middle, inner
+// Slot layout inside a quadrant: slots 0-3 outer ring, 4-7 middle ring
+// (the beacon sits at slot 4), 8-11 inner ring. Angle offsets stagger
+// ring against ring so routes branch and fork instead of lining up.
+const SLOT_ANGLE_OFFSET = [4, 24, 44, 64, 12, 32, 52, 70, 6, 28, 50, 68];
+const SLOT_RING = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2];
 
 export function seededRandom(seed) {
   let a = (seed >>> 0) || 1;
@@ -49,22 +63,41 @@ export function seededRandom(seed) {
 export function generateSkyIslesWorld(seed = 7) {
   const rand = seededRandom(seed * 2654435761);
   const isles = [];
-  let x = 420;
+  let travelX = 420; // unwrapped spiral: side-view distance sailed inward
   for (let i = 0; i < 48; i++) {
     const biome = Math.min(3, Math.floor(i / ISLES_PER_BIOME));
+    const slot = i % ISLES_PER_BIOME;
     const isBeacon = BEACON_ISLES.includes(i);
     const isDock = DOCK_ISLES.includes(i);
     const w = isBeacon ? 560 : isDock ? 520 : 300 + rand() * 260;
-    // A rising staircase of sky: later biomes float higher, so the route
-    // east is also a climb toward the Stormheart pillar.
-    const baseY = 240 - biome * 260;
-    const y = baseY + Math.sin(i * 1.7 + seed) * 130 + (rand() - 0.5) * 120;
+    // Radial placement around the Stormheart at chart origin (0,0).
+    // Beacon Five (isle 47) anchors the innermost ring, closest to the
+    // vortex; every other isle keeps its ring radius with seeded jitter.
+    const ring = SLOT_RING[slot];
+    const radius = i === 47 ? 1080 : RING_RADII[ring] + (rand() - 0.5) * 340;
+    const angleDeg = QUADRANT_START_DEG[biome] + SLOT_ANGLE_OFFSET[slot] + (rand() - 0.5) * 6;
+    const angle = (angleDeg * Math.PI) / 180;
+    const mapX = Math.round(Math.cos(angle) * radius);
+    const mapZ = Math.round(Math.sin(angle) * radius);
+    // Altitude climbs toward the centre: inner rings float higher, so
+    // sailing the spiral inward is also a climb over the cloud sea.
+    const alt = Math.round(980 + ring * 300 + biome * 90 + rand() * 140 + (i === 47 ? 420 : 0));
+    // Side-view travel coordinate: the spiral unwrapped in campaign
+    // order, height following altitude so later isles ride higher.
+    const y = Math.round(300 - (alt - 980) * 0.42 + Math.sin(i * 1.7 + seed) * 70 + (rand() - 0.5) * 70);
     const isle = {
       id: i,
       name: ISLE_NAMES[i],
       biome,
-      x: Math.round(x),
-      y: Math.round(y),
+      slot,
+      ring,
+      angleDeg: Math.round(angleDeg * 10) / 10,
+      radius: Math.round(radius),
+      mapX,
+      mapZ,
+      alt,
+      x: Math.round(travelX),
+      y,
       w: Math.round(w),
       depth: Math.round(150 + rand() * 170),
       tilt: 0,
@@ -97,12 +130,14 @@ export function generateSkyIslesWorld(seed = 7) {
       });
     }
     isles.push(isle);
-    x += w / 2 + 360 + rand() * 220 + (i % ISLES_PER_BIOME === ISLES_PER_BIOME - 1 ? 220 : 0);
+    travelX += w / 2 + 360 + rand() * 220 + (slot === ISLES_PER_BIOME - 1 ? 220 : 0);
   }
   // One whole cluster is already tipping into the cloud sea (map shot):
-  // Sundered Steps hangs tilted beside the fourth beacon.
+  // Sundered Steps hangs tilted beside the fourth beacon, debris
+  // spiralling down toward the vortex.
   isles[41].tilt = -0.16; isles[41].stable = false;
   isles[40].tilt = 0.07;
+  // Thermal columns rise along the spiral between neighbouring isles.
   const thermals = [];
   for (let i = 0; i < isles.length - 1; i++) {
     const a = isles[i], b = isles[i + 1];
@@ -117,15 +152,34 @@ export function generateSkyIslesWorld(seed = 7) {
     seed,
     isles,
     thermals,
-    width: Math.round(x + 900),
+    // Chart diameter of the radial archipelago (outer ring to outer ring).
+    width: RING_RADII[0] * 2 + 900,
+    chartRadius: RING_RADII[0] + 450,
     cloudSeaY: CLOUD_SEA_Y,
-    stormheart: { x: isles[47].x + 1500, y: isles[47].y - 900 },
+    // The Stormheart vortex sits at the exact centre of the chart;
+    // x/y keep a side-view anchor for the horizon pillar renderer.
+    stormheart: { mapX: 0, mapZ: 0, x: isles[47].x + 1500, y: isles[47].y - 900 },
     routes: [],
   };
-  // The Sky Atlas is measured from the isles just generated, so every
-  // route distance on the chart is a distance in this exact sky.
+  // The Sky Atlas is measured from the radial chart coordinates, so
+  // every route distance is a distance across this exact archipelago.
   world.routes = chartSkyAtlasRoutes(world);
   return world;
+}
+
+// Chart-space distance between two isles (the sailing distance).
+export function chartDistance(a, b) {
+  return Math.hypot(b.mapX - a.mapX, b.mapZ - a.mapZ);
+}
+
+// Which quadrant (biome) a chart point falls in — used to prove the
+// four biomes really occupy four different quarters of the sky.
+export function quadrantOf(isle) {
+  const deg = ((isle.angleDeg % 360) + 360) % 360;
+  if (deg >= 90 && deg < 180) return 0; // SW verdant
+  if (deg >= 180 && deg < 270) return 1; // NW amber
+  if (deg >= 270 && deg < 360) return 2; // NE frost
+  return 3; // SE storm
 }
 
 export function isleSurfaceAt(world, px, py, slack = 26) {
@@ -146,25 +200,37 @@ export function nearestAnchor(world, px, py, maxRange) {
   return best;
 }
 
-// Reachability solver: an isle-to-isle hop is possible when the gap fits
-// inside tether range plus a glide across the height difference. Gear tiers
-// widen both numbers, which is how later beacons unlock in sequence.
+// Reachability solver over the radial chart: an isle-to-isle hop is
+// possible when the chart gap fits inside tether range plus a glide,
+// OR when a charted sky-route joins them (the wind-skiff sails those
+// lanes at any tier — that is what the vehicle is for). Gear tiers
+// widen the glide, which is how later beacons unlock in sequence.
 export function hopReach(tier) {
   return { tether: 460 + tier * 90, glide: 300 + tier * 170 };
 }
 
 export function reachableIsles(world, fromId, tier) {
   const { tether, glide } = hopReach(tier);
+  const routed = new Map();
+  for (const r of world.routes) {
+    if (!routed.has(r.from)) routed.set(r.from, []);
+    if (!routed.has(r.to)) routed.set(r.to, []);
+    routed.get(r.from).push(r.to);
+    routed.get(r.to).push(r.from);
+  }
   const seen = new Set([fromId]);
   const queue = [fromId];
   while (queue.length) {
     const cur = world.isles[queue.shift()];
     for (const other of world.isles) {
       if (seen.has(other.id)) continue;
-      const gapX = Math.abs(other.x - cur.x) - (cur.w + other.w) / 2;
-      const rise = cur.y - other.y; // positive when the target floats higher
-      const reach = tether + glide + Math.max(0, -rise) * 1.4;
-      if (gapX < reach && rise < 620 + tier * 140) { seen.add(other.id); queue.push(other.id); }
+      const gap = chartDistance(cur, other) - (cur.w + other.w) / 2;
+      const rise = other.alt - cur.alt; // positive when target floats higher
+      const reach = tether + glide + Math.max(0, -rise) * 0.9;
+      const viaRoute = (routed.get(cur.id) ?? []).includes(other.id);
+      if ((gap < reach && rise < 620 + tier * 140) || viaRoute) {
+        seen.add(other.id); queue.push(other.id);
+      }
     }
   }
   return seen;

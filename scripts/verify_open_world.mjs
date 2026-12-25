@@ -1,16 +1,20 @@
 // Headless verification for GALEANCHOR. Proves the open world holds
-// together without a browser: seeded worldgen, beacon reachability in
-// sequence, tether/glide/thermal physics, crafting economy, weather
-// effects, contracts and the three endings. Exit code is nonzero on fail.
+// together without a browser: radial archipelago geometry (quadrants,
+// rings, Stormheart centre, label layout), wind-skiff sailing and
+// on-foot dock work, beacon reachability in sequence, tether/glide/
+// thermal physics, crafting economy, weather, contracts, endings.
+// Exit code is nonzero on fail.
 
-import { generateSkyIslesWorld, biomeCounts, reachableIsles, nearestAnchor, BEACON_ISLES } from '../game/src/world/sky_isles_worldgen.js';
+import { generateSkyIslesWorld, biomeCounts, reachableIsles, nearestAnchor, BEACON_ISLES, quadrantOf, chartDistance, RING_RADII } from '../game/src/world/sky_isles_worldgen.js';
+import { createWindSkiff, boardWindSkiff, moorWindSkiff, disembarkWindSkiff, sailWindSkiff, sailEfficiency, skiffDistanceMeters, contractSailable } from '../game/src/vehicle/wind_skiff_vehicle.js';
+import { groundStep } from '../game/src/player/thermal_glide_controller.js';
 import { simulateWindField, thermalLiftAt, compassHeading, altitudeMeters } from '../game/src/world/wind_field_simulation.js';
 import { weatherForDayHour, skyPalette, stormPressure, lightningStrikeChance } from '../game/src/world/atmosphere_cycle_weather.js';
 import { fireWindTether, swingOnWindTether, releaseTetherThrow, tetherOverloadStep, fallRespawn } from '../game/src/player/wind_tether_swing_physics.js';
 import { glideStep } from '../game/src/player/thermal_glide_controller.js';
 import { createBeaconCampaign, relightBeacon, stabiliseCluster, stableIsleCount, campaignEnding, gradeFor, BEACON_COSTS } from '../game/src/quests/beacon_relight_campaign.js';
 import { dispatchCourierContracts, fastestRouteSeconds, completeContract, rescueFallenCourier } from '../game/src/quests/courier_contracts_dispatch.js';
-import { dockToDockRoutes, nearestSkyRoute, routesTouchingIsle } from '../game/src/world/sky_atlas_routes.js';
+import { dockToDockRoutes, nearestSkyRoute, routesTouchingIsle, routeDegrees, chartLabelPositions, labelOverlaps } from '../game/src/world/sky_atlas_routes.js';
 import { RECIPES, craftAtWorkbench, carryCapacity } from '../game/src/crafting/sky_workbench_recipes.js';
 import { createReputation, adjustReputation, reputationTier } from '../game/src/factions/sky_guild_reputation.js';
 import { spawnMantaFlock, updateMantaFlock, nestCleared } from '../game/src/enemies/sky_manta_flocks.js';
@@ -35,7 +39,7 @@ check('worldgen: seed deterministic', JSON.stringify(world.isles) === JSON.strin
 check('worldgen: seed changes sky', JSON.stringify(world.isles) !== JSON.stringify(other.isles));
 check('worldgen: 5 beacons + 8 docks', world.isles.filter((i) => i.beacon).length === 5 && world.isles.filter((i) => i.dock).length === 8);
 check('worldgen: every isle has tether anchors', world.isles.every((i) => i.anchors.length >= 3));
-check('worldgen: world far wider than screen', world.width > 1280 * 16, `${world.width}px wide`);
+check('worldgen: radial chart far wider than screen', world.width > 1280 * 6, `${world.width} chart units across`);
 check('worldgen: thermals between isles', world.thermals.length === 47);
 check('worldgen: collapsing cluster staged', world.isles[41].tilt !== 0 && !world.isles[41].stable);
 check('worldgen: 18/48 stable at start', stableIsleCount(world) === 18, `${stableIsleCount(world)}/48`);
@@ -46,11 +50,11 @@ check('atlas: 18 named sky-routes', world.routes.length === 18
 check('atlas: every route joins two real isles',
   world.routes.every((r) => world.isles[r.from] && world.isles[r.to] && r.from !== r.to
     && r.fromName === world.isles[r.from].name && r.toName === world.isles[r.to].name));
-check('atlas: route distances measured, all positive',
+check('atlas: route distances measured on radial chart, all positive',
   world.routes.every((r) => {
     const a = world.isles[r.from], b = world.isles[r.to];
     return r.distanceMeters > 0
-      && Math.abs(r.distanceMeters - Math.hypot(b.x - a.x, b.y - a.y) / 4) <= 1
+      && Math.abs(r.distanceMeters - chartDistance(a, b) / 4) <= 1
       && r.flightSeconds > 0;
   }),
   `${Math.min(...world.routes.map((r) => r.distanceMeters))}–${Math.max(...world.routes.map((r) => r.distanceMeters))}m`);
@@ -234,6 +238,106 @@ check('reachability: anchor finder respects range',
   const grades = [gradeFor(5, 3, 8), gradeFor(5, 5, 2), gradeFor(3, 6, 2), gradeFor(1, 7, 0)];
   check('ending: grade monotonic in performance', grades.join('') === 'SABC' || grades[0] === 'S' && grades[3] >= 'C',
     grades.join(' > '));
+}
+
+// --- Radial archipelago: quadrants, rings, centre, branching --------------
+{
+  check('radial: Stormheart at exact chart centre',
+    world.stormheart.mapX === 0 && world.stormheart.mapZ === 0);
+  check('radial: 12 isles in each biome quadrant',
+    [0, 1, 2, 3].every((q) => world.isles.filter((i) => quadrantOf(i) === q).length === 12),
+    [0, 1, 2, 3].map((q) => world.isles.filter((i) => quadrantOf(i) === q).length).join('/'));
+  check('radial: biome matches its quadrant',
+    world.isles.every((i) => quadrantOf(i) === i.biome));
+  check('radial: three rings populated',
+    [0, 1, 2].every((r) => world.isles.filter((i) => i.ring === r).length === 16),
+    [0, 1, 2].map((r) => world.isles.filter((i) => i.ring === r).length).join('/'));
+  check('radial: ring radii ordered outer>middle>inner',
+    RING_RADII[0] > RING_RADII[1] && RING_RADII[1] > RING_RADII[2]
+    && world.isles.filter((i) => i.ring === 0).every((i) => i.radius > 3400)
+    && world.isles.filter((i) => i.ring === 2 && i.id !== 47).every((i) => i.radius < 2400));
+  check('radial: Beacon Five closest to the vortex',
+    world.isles[47].radius === Math.min(...world.isles.map((i) => i.radius)),
+    `${world.isles[47].radius} from centre`);
+  check('radial: altitude climbs toward centre',
+    Math.min(...world.isles.filter((i) => i.ring === 2).map((i) => i.alt))
+    > Math.max(...world.isles.filter((i) => i.ring === 0).map((i) => i.alt)) - 260);
+  check('radial: isles spread around full circle, not a line',
+    Math.max(...world.isles.map((i) => i.mapX)) - Math.min(...world.isles.map((i) => i.mapX)) > 7000
+    && Math.max(...world.isles.map((i) => i.mapZ)) - Math.min(...world.isles.map((i) => i.mapZ)) > 7000);
+  const shapes = {};
+  for (const r of world.routes) shapes[r.shape] = (shapes[r.shape] ?? 0) + 1;
+  check('radial: routes branch spoke+ring+gate+stormheart',
+    shapes.spoke >= 5 && shapes.ring >= 2 && shapes.gate >= 3 && shapes.stormheart >= 1,
+    JSON.stringify(shapes));
+  const deg = routeDegrees(world.routes);
+  check('radial: docks and beacons are route hubs',
+    Math.max(...deg) >= 4 && BEACON_ISLES.every((id) => deg[id] >= 1),
+    `max degree ${Math.max(...deg)}`);
+  const labels = chartLabelPositions(world, 552, 422, 0.0795);
+  check('radial: chart labels never overlap', labelOverlaps(labels) === 0,
+    `${labels.length} labels, ${labelOverlaps(labels)} overlaps`);
+  check('radial: chart labels stay on the 1280x800 chart',
+    labels.every((l) => l.x - l.w / 2 > 0 && l.x + l.w / 2 < 1280 && l.y > 60 && l.y < 790));
+}
+
+// --- Wind-skiff vehicle + on-foot dock work --------------------------------
+{
+  const dock = world.isles[0];
+  const skiff = createWindSkiff(dock);
+  check('skiff: starts moored at Port Lumen', skiff.mooredAt === 0 && !skiff.aboard);
+  check('skiff: cannot disembark before boarding', !disembarkWindSkiff(skiff).ok);
+  check('skiff: board casts off', boardWindSkiff(skiff).ok && skiff.aboard && skiff.mooredAt === null);
+  check('skiff: cannot step ashore mid-sky', !disembarkWindSkiff(skiff).ok);
+  const wind = simulateWindField('thermal', 13, 2);
+  skiff.headingDeg = 90; // broad reach across the east wind
+  for (let i = 0; i < 600; i++) sailWindSkiff(skiff, { steer: 0, trim: 0, boost: false, climb: 0 }, wind, 'thermal', 1 / 60, null);
+  check('skiff: sails up to cruise under wing-sails', skiff.speedKnots > 18,
+    `${skiff.speedKnots.toFixed(1)}kt`);
+  const cruise = skiff.speedKnots;
+  const chartMoved = Math.hypot(skiff.mapX - dock.mapX, skiff.mapZ - dock.mapZ);
+  check('skiff: chart position actually travels', chartMoved > 3000, `${Math.round(chartMoved)} units in 10s`);
+  check('skiff: tailwind beats headwind trim',
+    sailEfficiency(160, 0) > sailEfficiency(10, 0) * 2,
+    `${sailEfficiency(160, 0).toFixed(2)} vs ${sailEfficiency(10, 0).toFixed(2)}`);
+  // Steering turns the heading and banks the boat.
+  const h0 = skiff.headingDeg;
+  for (let i = 0; i < 60; i++) sailWindSkiff(skiff, { steer: 1, trim: 0, boost: false, climb: 0 }, wind, 'thermal', 1 / 60, null);
+  check('skiff: steering turns heading + banks', skiff.headingDeg !== h0 && skiff.bankDeg < -5,
+    `${Math.round(h0)}° -> ${Math.round(skiff.headingDeg)}°, bank ${skiff.bankDeg.toFixed(0)}°`);
+  // Boost burns charge and beats cruise; cargo weight slows her.
+  skiff.boostCharge = 100;
+  for (let i = 0; i < 300; i++) sailWindSkiff(skiff, { steer: 0, trim: 0, boost: true, climb: 0 }, wind, 'thermal', 1 / 60, null);
+  check('skiff: boost beats cruise and drains charge',
+    skiff.speedKnots > cruise + 6 && skiff.boostCharge < 40,
+    `${skiff.speedKnots.toFixed(1)}kt, charge ${Math.round(skiff.boostCharge)}`);
+  const laden = createWindSkiff(dock); boardWindSkiff(laden); laden.headingDeg = 90;
+  const light = createWindSkiff(dock); boardWindSkiff(light); light.headingDeg = 90;
+  const contract = { weight: 6, routeMeters: 900, limit: 180 };
+  for (let i = 0; i < 600; i++) {
+    sailWindSkiff(laden, { steer: 0, trim: 0, boost: false, climb: 0 }, wind, 'thermal', 1 / 60, contract);
+    sailWindSkiff(light, { steer: 0, trim: 0, boost: false, climb: 0 }, wind, 'thermal', 1 / 60, null);
+  }
+  check('skiff: contract cargo slows the boat', laden.speedKnots < light.speedKnots - 2,
+    `laden ${laden.speedKnots.toFixed(1)}kt vs light ${light.speedKnots.toFixed(1)}kt`);
+  check('skiff: contract sailable inside its limit', contractSailable(light, contract, 'thermal').inTime);
+  // Weather bites: ion storm stresses rigging, gale drives harder.
+  const stormBoat = createWindSkiff(dock); boardWindSkiff(stormBoat); stormBoat.headingDeg = 90;
+  for (let i = 0; i < 600; i++) sailWindSkiff(stormBoat, { steer: 0, trim: 0, boost: false, climb: 0 }, simulateWindField('ion', 21, 4), 'ion', 1 / 60, null);
+  check('skiff: ion storm stresses rigging', stormBoat.riggingStress > 60,
+    `stress ${Math.round(stormBoat.riggingStress)}`);
+  check('skiff: distance to beacon counts down in metres',
+    skiffDistanceMeters(light, world.isles[4]) > 0
+    && skiffDistanceMeters({ mapX: world.isles[4].mapX, mapZ: world.isles[4].mapZ }, world.isles[4]) === 0);
+  // Moor, step ashore, walk the dock on foot.
+  check('skiff: mooring refills boost + eases rigging',
+    moorWindSkiff(stormBoat, world.isles[8]).ok && stormBoat.boostCharge === 100 && stormBoat.riggingStress < 40);
+  check('skiff: disembark on foot at dock', disembarkWindSkiff(stormBoat).ok && !stormBoat.aboard);
+  const walker = { x: dock.x - 205, y: dock.y - 42, vx: 0, vy: 0, stamina: 60, facing: 1, grounded: true };
+  for (let i = 0; i < 120; i++) { groundStep(walker, 1 / 60, { move: 1, jump: false, glide: false, biome: 0 }, true); walker.x += walker.vx / 60; }
+  check('on-foot: courier walks the dock pier', walker.x > dock.x - 205 + 400 && walker.vx === 265,
+    `walked ${Math.round(walker.x - (dock.x - 205))}px in 2s`);
+  check('on-foot: stamina recovers while walking', walker.stamina > 90);
 }
 
 console.log(`\n${pass} PASS, ${fail} FAIL`);

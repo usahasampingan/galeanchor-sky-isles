@@ -1,14 +1,19 @@
-// Sky-isles renderer: layered parallax over a sea of clouds — far isle
-// silhouettes, the Stormheart pillar on the horizon, windmill towers,
-// market docks, wind ribbons and the red-cloaked courier mid-swing.
-// Everything is procedural canvas; landmarks stay readable at thumbnail size.
+// Sky-isles renderer: a 2.5D perspective vista over a sea of clouds —
+// the radial archipelago curving around the Stormheart vortex, far
+// isles in depth layers, a falling tilted isle shedding debris, lit
+// beacon pillars, and the wing-sailed wind-skiff in the foreground
+// with the red-cloaked courier at the helm, tether flying. On foot
+// the courier walks the market docks beside the moored skiff. The
+// sky chart is top-down radial: four quadrants, three rings, one
+// vortex. Everything is procedural canvas; the skiff, tether and
+// storm stay readable at thumbnail size.
 
 import { BIOMES, seededRandom } from '../world/sky_isles_worldgen.js';
 import { skyPalette } from '../world/atmosphere_cycle_weather.js';
 import { windRibbonPoints } from '../world/wind_field_simulation.js';
 import { cloakPose } from '../player/thermal_glide_controller.js';
 import { drawHudCompassQuestTracker, drawWorkbenchPanel, drawWorldMapPanel, panel, text } from '../ui/hud_compass_quest_tracker.js';
-import { ROUTE_KIND_COLORS } from '../world/sky_atlas_routes.js';
+import { ROUTE_KIND_COLORS, chartPoint, chartLabelPositions } from '../world/sky_atlas_routes.js';
 
 export function renderSkyIslesWorld(ctx, W, H, world, s, cam, t) {
   if (s.mapOpen) { drawWorldMap(ctx, W, H, world, s, t); return; }
@@ -33,11 +38,24 @@ export function renderSkyIslesWorld(ctx, W, H, world, s, cam, t) {
   drawResourceNodes(ctx, world, cam, t);
   drawMantaFlocks(ctx, s, cam, t);
   if (s.tether) drawWindTether(ctx, s, cam, t);
-  drawCourier(ctx, s.player.x - cam.x + W / 2, s.player.y - cam.y + H / 2, s, t);
+  if (s.mode === 'skiff') {
+    // The hero of the frame: wing-sailed wind-skiff, courier at helm.
+    const sx = s.player.x - cam.x + W / 2, sy = s.player.y - cam.y + H / 2;
+    drawWindSkiff(ctx, sx, sy, s.skiffScale ?? 1, s, t, { courier: true });
+  } else {
+    drawCourier(ctx, s.player.x - cam.x + W / 2, s.player.y - cam.y + H / 2, s, t);
+  }
   drawWindRibbons(ctx, W, H, s, cam, t);
   drawParticles(ctx, s, cam);
   drawCloudSea(ctx, W, H, cam, pal, t);
-  drawForegroundCliffs(ctx, W, H, cam, pal);
+  if (s.vista === 'canyon') drawStormCanyonFrame(ctx, W, H, t, pal);
+  else drawForegroundCliffs(ctx, W, H, cam, pal);
+  if (s.vista === 'cover') {
+    // Stormheart label drawn late, over the falling isle, beside the
+    // vortex crown — never buried behind tower or isle silhouettes.
+    panel(ctx, W * 0.635 - 316, 96, 208, 44, 0.62);
+    text(ctx, '⚡ STORMHEART', W * 0.635 - 212, 128, 25, '#e3ccff', 'center');
+  }
   if (s.weather === 'ion' || s.weather === 'gale') drawStormRain(ctx, W, H, t, s.weather);
   if (s.benchOpen) drawWorkbenchPanel(ctx, W, H, s);
   drawHudCompassQuestTracker(ctx, W, H, world, s);
@@ -81,50 +99,170 @@ function drawSky(ctx, W, H, pal, s, cam, t) {
 }
 
 function drawStormheartPillar(ctx, W, H, world, s, cam, t, pal) {
-  // The villain of the sky: a rotating storm column on the horizon that
-  // looms larger every day the beacons stay dark.
-  const px = Math.min(W * 0.9, Math.max(W * 0.7, W * 0.9 - (world.stormheart.x - cam.x) * 0.004));
-  const baseY = H * 0.94;
-  const topY = H * (0.30 - s.day * 0.035);
-  const wHalf = 66 + s.day * 13;
+  // The villain of the sky, at vista scale: a rotating vortex column
+  // that fills the horizon, wider at the cloud sea, crowned by a
+  // spiral storm disc. Under sail toward it (cover) and inside its
+  // canyon (storm shot) it dominates the frame; from the outer rings
+  // it looms smaller but never disappears — the centre of the world.
+  let px, topY, wHalf;
+  if (s.vista === 'canyon') { px = W * 0.5; topY = -30; wHalf = 238; }
+  else if (s.vista === 'cover') { px = W * 0.635; topY = 26; wHalf = 196; }
+  else {
+    px = Math.min(W * 0.88, Math.max(W * 0.68, W * 0.88 - (world.stormheart.x - cam.x) * 0.004));
+    topY = H * (0.3 - s.day * 0.028);
+    wHalf = 58 + s.day * 9;
+  }
+  const baseY = H * 1.0;
+  drawStormheartVortex(ctx, px, topY, baseY, wHalf, t, s.weather === 'ion');
+  // A tilted isle is already falling into the vortex, shedding rock
+  // debris in a spiral — the stakes, visible without a word of text.
+  if (s.vista === 'cover') drawFallingIsleDebris(ctx, W * 0.47, 196, 0.62, t);
+  if (s.vista === 'canyon') drawFallingIsleDebris(ctx, W * 0.76, 150, 0.5, t);
+  if (!s.benchOpen && !s.vista) {
+    const labelY = Math.max(topY + 34, 128);
+    panel(ctx, px - 104, labelY - 32, 208, 44, 0.45);
+    text(ctx, '⚡ STORMHEART', px, labelY, 25, '#e3ccff', 'center');
+  }
+}
+
+// The vortex itself: layered translucent funnel, rotating spiral
+// bands, a glowing core, orbiting rock shards and crackling arcs.
+function drawStormheartVortex(ctx, px, topY, baseY, wHalf, t, ion) {
   ctx.save();
-  const g = ctx.createLinearGradient(px - wHalf, 0, px + wHalf, 0);
-  g.addColorStop(0, 'rgba(58,52,96,0)');
-  g.addColorStop(0.5, s.weather === 'ion' ? 'rgba(70,50,130,0.92)' : 'rgba(58,52,96,0.72)');
-  g.addColorStop(1, 'rgba(58,52,96,0)');
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.moveTo(px - wHalf * 0.45, topY);
-  for (let i = 0; i <= 10; i++) {
-    const yy = topY + (baseY - topY) * (i / 10);
-    ctx.lineTo(px - wHalf * (0.45 + i * 0.075) + Math.sin(t * 1.6 + i * 1.4) * 15, yy);
-  }
-  for (let i = 10; i >= 0; i--) {
-    const yy = topY + (baseY - topY) * (i / 10);
-    ctx.lineTo(px + wHalf * (0.45 + i * 0.075) + Math.cos(t * 1.4 + i * 1.2) * 15, yy);
-  }
-  ctx.closePath(); ctx.fill();
-  // Spiral bands + crackling core.
-  ctx.strokeStyle = 'rgba(199,146,255,0.55)'; ctx.lineWidth = 5;
-  for (let i = 0; i < 5; i++) {
-    const yy = topY + 40 + i * ((baseY - topY) / 5.4);
+  // Crown disc: the storm seen from below-side, spiralling inward.
+  const crownY = topY + 46;
+  for (let i = 4; i >= 1; i--) {
+    ctx.fillStyle = `rgba(${ion ? '52,40,104' : '66,58,112'},${0.34 + (4 - i) * 0.13})`;
     ctx.beginPath();
-    ctx.ellipse(px + Math.sin(t * 2 + i * 2) * 12, yy, wHalf * (0.5 + i * 0.13), 17, 0, 0.15, Math.PI - 0.15);
+    ctx.ellipse(px, crownY, wHalf * (0.62 + i * 0.26), 26 + i * 11, 0, 0, 6.29);
+    ctx.fill();
+  }
+  ctx.strokeStyle = 'rgba(199,146,255,0.65)'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let i = 0; i <= 60; i++) {
+    const f = i / 60, a = f * Math.PI * 5.2 + t * 0.9;
+    const rx = wHalf * 1.5 * (1 - f * 0.86), ry = rx * 0.21;
+    const x = px + Math.cos(a) * rx, y = crownY + Math.sin(a) * ry;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  // Funnel body, three nested layers for depth.
+  for (const [scale, alpha] of [[1, 0.5], [0.74, 0.62], [0.48, 0.78]]) {
+    const g = ctx.createLinearGradient(px - wHalf * scale, 0, px + wHalf * scale, 0);
+    g.addColorStop(0, 'rgba(58,52,96,0)');
+    g.addColorStop(0.5, ion ? `rgba(74,52,138,${alpha + 0.14})` : `rgba(66,58,112,${alpha})`);
+    g.addColorStop(1, 'rgba(58,52,96,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(px - wHalf * 0.42 * scale, crownY);
+    for (let i = 0; i <= 12; i++) {
+      const yy = crownY + (baseY - crownY) * (i / 12);
+      ctx.lineTo(px - wHalf * scale * (0.42 + i * 0.062) + Math.sin(t * 1.7 + i * 1.35) * 17, yy);
+    }
+    for (let i = 12; i >= 0; i--) {
+      const yy = crownY + (baseY - crownY) * (i / 12);
+      ctx.lineTo(px + wHalf * scale * (0.42 + i * 0.062) + Math.cos(t * 1.5 + i * 1.2) * 17, yy);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+  // Rotating spiral bands wrapping the funnel.
+  for (let i = 0; i < 7; i++) {
+    const f = i / 7;
+    const yy = crownY + 54 + f * (baseY - crownY - 90);
+    const rx = wHalf * (0.5 + f * 0.62);
+    ctx.strokeStyle = `rgba(199,146,255,${0.62 - f * 0.3})`;
+    ctx.lineWidth = 7 - f * 2.5;
+    const phase = (t * 1.9 + i * 1.9) % (Math.PI * 2);
+    ctx.beginPath();
+    ctx.ellipse(px + Math.sin(t * 2 + i * 2) * 13, yy, rx, 21 + f * 13, 0, phase, phase + Math.PI * 1.25);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(240,230,255,0.4)'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(px, yy + 12, rx * 0.94, 18 + f * 11, 0, phase + 2.6, phase + 4.4);
     ctx.stroke();
   }
-  if (Math.sin(t * 9) > 0.55) drawLightningBolt(ctx, px + Math.sin(t * 31) * 30, topY + 30, px - 24, baseY - 130, '#cfe9ff', 3.5);
-  // Label rides the pillar top, but never slides under the HUD: the
-  // quest panel ends at y=134 (the ion tether warning at y=200), so
-  // the label baseline is clamped clear of both, on a dark pill so it
-  // stays readable over isles. With the workbench open the panel owns
-  // the right side, so the label steps aside instead of hiding behind it.
-  if (!s.benchOpen) {
-    const hudClearY = s.tether && s.weather === 'ion' ? 234 : 168;
-    const labelY = Math.max(topY - 16, hudClearY);
-    panel(ctx, px - 94, labelY - 31, 188, 42, 0.42);
-    text(ctx, 'STORMHEART', px, labelY, 24, '#e3ccff', 'center');
+  // Glowing core line.
+  const core = ctx.createLinearGradient(0, crownY, 0, baseY);
+  core.addColorStop(0, 'rgba(227,204,255,0.9)');
+  core.addColorStop(1, 'rgba(150,110,255,0.12)');
+  ctx.strokeStyle = core; ctx.lineWidth = 9; ctx.lineCap = 'round';
+  ctx.shadowColor = '#c792ff'; ctx.shadowBlur = 22;
+  ctx.beginPath();
+  ctx.moveTo(px, crownY + 6);
+  for (let i = 1; i <= 8; i++) {
+    ctx.lineTo(px + Math.sin(t * 3 + i * 1.8) * 20, crownY + (baseY - crownY) * (i / 8));
+  }
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  // Rock shards orbiting the funnel, dragged around the centre.
+  const rand = seededRandom(31337);
+  for (let i = 0; i < 26; i++) {
+    const f = rand();
+    const a = t * (0.7 + f * 0.9) + rand() * 6.28;
+    const rx = wHalf * (0.62 + f * 0.95);
+    const x = px + Math.cos(a) * rx;
+    const y = crownY + 60 + f * (baseY - crownY - 140) + Math.sin(a) * 24;
+    const r = 4 + rand() * 11 * (0.6 + f);
+    ctx.save(); ctx.translate(x, y); ctx.rotate(a + t);
+    ctx.fillStyle = i % 3 ? 'rgba(70,61,94,0.92)' : 'rgba(106,95,143,0.95)';
+    ctx.beginPath();
+    ctx.moveTo(-r, 0); ctx.lineTo(0, -r * 0.8); ctx.lineTo(r, -r * 0.2); ctx.lineTo(r * 0.4, r * 0.8); ctx.lineTo(-r * 0.5, r * 0.6);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  if (Math.sin(t * 9) > 0.35) {
+    drawLightningBolt(ctx, px + Math.sin(t * 31) * 44, crownY + 40, px - 36, baseY - 170, '#cfe9ff', 4);
+  }
+  if (ion && Math.sin(t * 13 + 2) > 0.5) {
+    drawLightningBolt(ctx, px - wHalf * 0.7, crownY + 120, px + 30, baseY - 260, '#bdf3ff', 3.4);
   }
   ctx.restore();
+}
+
+// A small isle tipping over and breaking apart as the vortex takes
+// it: tilted crown, snapped tower, debris trail spiralling down.
+function drawFallingIsleDebris(ctx, x, y, scale, t) {
+  ctx.save();
+  ctx.translate(x, y + Math.sin(t * 0.8) * 7);
+  ctx.rotate(-0.34 + Math.sin(t * 0.6) * 0.03);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#463d5e';
+  ctx.beginPath();
+  ctx.moveTo(-150, 0);
+  ctx.quadraticCurveTo(-110, 78, -24, 128);
+  ctx.quadraticCurveTo(6, 142, 34, 112);
+  ctx.quadraticCurveTo(112, 62, 150, 0);
+  ctx.quadraticCurveTo(0, -34, -150, 0);
+  ctx.fill();
+  ctx.fillStyle = '#6a5f8f';
+  ctx.beginPath(); ctx.ellipse(0, -6, 150, 27, 0, 0, 6.29); ctx.fill();
+  // Snapped tower leaning with the fall.
+  ctx.save(); ctx.translate(38, -14); ctx.rotate(0.3);
+  ctx.fillStyle = '#c9bfa8';
+  ctx.beginPath(); ctx.moveTo(-24, 0); ctx.lineTo(-15, -128); ctx.lineTo(15, -128); ctx.lineTo(24, 0); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ff8a5c';
+  ctx.shadowColor = '#ff8a5c'; ctx.shadowBlur = 16;
+  ctx.beginPath(); ctx.arc(0, -140, 13, 0, 6.29); ctx.fill();
+  ctx.restore();
+  // Dead trees and a broken arch.
+  ctx.strokeStyle = '#2c2642'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+  for (const tx of [-96, -58, 96]) {
+    ctx.beginPath(); ctx.moveTo(tx, -16); ctx.lineTo(tx - 12, -72); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(tx - 8, -52); ctx.lineTo(tx - 34, -84); ctx.stroke();
+  }
+  ctx.restore();
+  // Debris trail: rocks and planks spiralling down toward the vortex.
+  const rand = seededRandom(777);
+  for (let i = 0; i < 20; i++) {
+    const f = i / 20;
+    const dx = x + 40 + f * 230 + Math.sin(t * 2 + i * 2.1) * 26;
+    const dy = y + 44 + f * 250 + Math.cos(t * 1.7 + i) * 16;
+    const r = (1 - f * 0.55) * (5 + rand() * 10);
+    ctx.save(); ctx.translate(dx, dy); ctx.rotate(t * (1 + f) + i);
+    ctx.fillStyle = i % 4 ? 'rgba(70,61,94,0.9)' : 'rgba(138,106,68,0.92)';
+    ctx.fillRect(-r, -r * 0.55, r * 2, r * 1.1);
+    ctx.restore();
+  }
 }
 
 export function drawLightningBolt(ctx, x1, y1, x2, y2, color, width) {
@@ -517,12 +655,12 @@ function drawFloatingIsle(ctx, isle, sx, sy, s, t, pal) {
     drawHouse(ctx, hx, -10, 0.85 + rand() * 0.5, pal.dark > 0.35, i);
   }
   if (isle.ruin) drawRuinArches(ctx, -w * 0.3, -10, b);
-  if (isle.dock) drawMarketDock(ctx, isle, t, pal);
+  if (isle.dock) drawMarketDock(ctx, isle, s, t, pal);
   if (isle.nest) drawMantaNest(ctx, w * 0.32, -14, t);
   // Beacon / windmill tower — the landmark every route bends toward.
   drawBeaconTower(ctx, isle, w * 0.18, -8, s, t, pal);
   // Name banner for docks and beacons (landmarks pull the eye forward).
-  if ((isle.dock || isle.beacon) && sx > 170 && sx < 1110) {
+  if ((isle.dock || isle.beacon) && sx > 170 && sx < 1110 && !s.vista) {
     const label = isle.beacon ? `BEACON #${isle.beacon} · ${isle.name.split('—')[1]?.trim() ?? ''}` : isle.name.toUpperCase();
     // With the workbench panel open (right side), dock labels shift left
     // and up so the panel never clips the port name.
@@ -582,23 +720,26 @@ function drawRuinArches(ctx, x, y, b) {
   ctx.restore();
 }
 
-function drawMarketDock(ctx, isle, t, pal) {
+function drawMarketDock(ctx, isle, s, t, pal) {
   const w = isle.w;
-  // Pier reaching off the cliff with a moored sky-skiff.
+  // Long pier reaching off the cliff, wind-skiff moored alongside it
+  // with wings folded — board with V, step ashore and walk the dock.
   ctx.fillStyle = '#7a5a38';
-  ctx.fillRect(-w / 2 - 128, -6, 150, 12);
-  for (let i = 0; i < 4; i++) ctx.fillRect(-w / 2 - 118 + i * 38, 4, 9, 52);
-  ctx.save();
-  ctx.translate(-w / 2 - 96, 44 + Math.sin(t * 1.3) * 7);
-  ctx.fillStyle = '#8a4a2c';
-  ctx.beginPath(); ctx.moveTo(-62, 0); ctx.quadraticCurveTo(0, 34, 66, -4); ctx.lineTo(48, -18); ctx.lineTo(-46, -16); ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = '#5c4028'; ctx.lineWidth = 5;
-  ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(0, -92); ctx.stroke();
-  ctx.fillStyle = '#f7ecd4';
-  ctx.beginPath(); ctx.moveTo(3, -90); ctx.quadraticCurveTo(46, -58, 4, -22); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#d63c2e';
-  ctx.beginPath(); ctx.moveTo(0, -94); ctx.lineTo(34, -86 + Math.sin(t * 6) * 3); ctx.lineTo(0, -76); ctx.closePath(); ctx.fill();
-  ctx.restore();
+  ctx.fillRect(-w / 2 - 196, -6, 218, 13);
+  ctx.fillStyle = '#8a6a44';
+  for (let i = 0; i < 7; i++) ctx.fillRect(-w / 2 - 188 + i * 30, -9, 22, 5);
+  ctx.fillStyle = '#6b4a2c';
+  for (let i = 0; i < 5; i++) ctx.fillRect(-w / 2 - 182 + i * 44, 5, 10, 62);
+  // Mooring posts + rope to the skiff bow.
+  ctx.fillStyle = '#5c4028';
+  ctx.fillRect(-w / 2 - 192, -34, 11, 34);
+  ctx.fillRect(-w / 2 - 66, -34, 11, 34);
+  drawWindSkiff(ctx, -w / 2 - 168, 40, 0.74, s, t, { moored: true });
+  ctx.strokeStyle = 'rgba(60,40,20,0.85)'; ctx.lineWidth = 3.6;
+  ctx.beginPath();
+  ctx.moveTo(-w / 2 - 187, -30);
+  ctx.quadraticCurveTo(-w / 2 - 120, 6, -w / 2 - 44, 34 + Math.sin(t * 1.6) * 6);
+  ctx.stroke();
   // Market stalls with striped awnings and crates.
   const awnings = ['#d63c2e', '#2e8b8b', '#e8a03c', '#7a5aa0'];
   for (let i = 0; i < 4; i++) {
@@ -655,11 +796,30 @@ function drawBeaconTower(ctx, isle, x, y, s, t, pal) {
   const lit = isle.beacon > 0 && s.campaign.lit[isle.beacon - 1];
   ctx.save(); ctx.translate(x, y);
   if (lit) {
-    const g = ctx.createLinearGradient(0, -h - 620, 0, -h);
-    g.addColorStop(0, 'rgba(255,205,64,0)'); g.addColorStop(1, 'rgba(255,205,64,0.75)');
+    // A lit beacon is a pillar of gold light spearing the sky —
+    // wide, bright and flared, readable against storm or sunset.
+    const g = ctx.createLinearGradient(0, -h - 720, 0, -h);
+    g.addColorStop(0, 'rgba(255,205,64,0)'); g.addColorStop(0.55, 'rgba(255,205,64,0.42)'); g.addColorStop(1, 'rgba(255,224,120,0.95)');
+    ctx.fillStyle = g;
+    ctx.shadowColor = '#ffd94d'; ctx.shadowBlur = 34;
+    ctx.beginPath();
+    ctx.moveTo(-24, -h - 8); ctx.lineTo(-62, -h - 720); ctx.lineTo(62, -h - 720); ctx.lineTo(24, -h - 8);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,246,200,0.9)';
+    ctx.beginPath();
+    ctx.moveTo(-9, -h - 8); ctx.lineTo(-20, -h - 720); ctx.lineTo(20, -h - 720); ctx.lineTo(9, -h - 8);
+    ctx.closePath(); ctx.fill();
+    ctx.shadowBlur = 0;
+    // Lens flare ring at the crystal.
+    ctx.strokeStyle = 'rgba(255,217,77,0.85)'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.ellipse(0, -h - 52, 74, 15, 0, 0, 6.29); ctx.stroke();
+  } else if (isle.beacon) {
+    // A dark beacon smoulders red — the task, visible from afar.
+    const g = ctx.createLinearGradient(0, -h - 300, 0, -h);
+    g.addColorStop(0, 'rgba(255,92,92,0)'); g.addColorStop(1, 'rgba(255,92,92,0.4)');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.moveTo(-17, -h - 8); ctx.lineTo(-44, -h - 620); ctx.lineTo(44, -h - 620); ctx.lineTo(17, -h - 8);
+    ctx.moveTo(-13, -h - 8); ctx.lineTo(-30, -h - 300); ctx.lineTo(30, -h - 300); ctx.lineTo(13, -h - 8);
     ctx.closePath(); ctx.fill();
   }
   // Tapered stone tower with banded rings and a gallery.
@@ -754,8 +914,9 @@ function drawMantaFlocks(ctx, s, cam, t) {
     if (x < -160 || x > 1440) continue;
     const flap = Math.sin(t * 6 + m.phase) * 0.5;
     const dir = m.vx >= 0 ? 1 : -1;
-    ctx.save(); ctx.translate(x, y); ctx.scale(dir * 1.28, 1.28);
-    ctx.fillStyle = m.state === 'dive' ? '#7a55c0' : '#8a6fd6';
+    const mScale = s.vista === 'canyon' ? 1.5 : 1.28;
+    ctx.save(); ctx.translate(x, y); ctx.scale(dir * mScale, mScale);
+    ctx.fillStyle = s.vista === 'canyon' ? '#35265e' : m.state === 'dive' ? '#7a55c0' : '#8a6fd6';
     for (const side of [-1, 1]) {
       ctx.beginPath();
       ctx.moveTo(0, 0);
@@ -778,7 +939,11 @@ function drawMantaFlocks(ctx, s, cam, t) {
 
 function drawWindTether(ctx, s, cam, t) {
   const ax = s.tether.ax - cam.x + 640, ay = s.tether.ay - cam.y + 400;
-  const px = s.player.x - cam.x + 640, py = s.player.y - cam.y + 400;
+  // Under sail the line flies from the courier's raised hand at the
+  // helm; in the air it flies from the courier's own grip.
+  const helm = s.mode === 'skiff';
+  const px = s.player.x - cam.x + 640 + (helm ? 172 * (s.player.facing >= 0 ? 1 : -1) * (s.skiffScale ?? 1) : 0);
+  const py = s.player.y - cam.y + 400 + (helm ? -128 * (s.skiffScale ?? 1) : 0);
   ctx.save();
   ctx.strokeStyle = 'rgba(87,230,255,0.35)'; ctx.lineWidth = 13; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(ax, ay); ctx.stroke();
@@ -801,10 +966,13 @@ function drawWindTether(ctx, s, cam, t) {
 function drawCourier(ctx, x, y, s, t) {
   const p = s.player;
   const pose = cloakPose(p);
+  const walking = p.grounded && Math.abs(p.vx) > 20;
+  const stride = walking ? Math.sin(t * 10.5) : 0;
   ctx.save();
-  ctx.translate(x, y);
-  ctx.scale((p.facing >= 0 ? 1 : -1) * 1.24, 1.24);
-  ctx.rotate(pose.tilt * 0.55);
+  ctx.translate(x, y + (walking ? Math.abs(Math.cos(t * 10.5)) * -5 : 0));
+  const cScale = p.grounded ? 1.5 : 1.24;
+  ctx.scale((p.facing >= 0 ? 1 : -1) * cScale, cScale);
+  ctx.rotate(p.grounded ? stride * 0.045 : pose.tilt * 0.55);
   // Glider wing when the cloak is open.
   if (p.gliding) {
     ctx.fillStyle = 'rgba(214,60,46,0.94)';
@@ -838,21 +1006,41 @@ function drawCourier(ctx, x, y, s, t) {
   ctx.fillStyle = '#ffd94d'; ctx.fillRect(-7, -14, 21, 7);
   ctx.fillStyle = '#c98d4b'; ctx.fillRect(-24, -8, 22, 19);
   ctx.strokeStyle = '#8a5f2c'; ctx.lineWidth = 2.5; ctx.strokeRect(-24, -8, 22, 19);
-  // Legs trailing in the dive.
+  // Legs: scissoring stride on foot along the pier, trailing in a dive.
   ctx.strokeStyle = '#24344c'; ctx.lineWidth = 10; ctx.lineCap = 'round';
-  const kick = Math.sin(t * 7) * (p.grounded ? 8 : 4);
-  ctx.beginPath(); ctx.moveTo(2, 6); ctx.lineTo(-16, 34 + kick); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(10, 6); ctx.lineTo(20, 36 - kick); ctx.stroke();
-  ctx.fillStyle = '#5c4028';
-  ctx.beginPath(); ctx.ellipse(-19, 38 + kick, 10, 6, 0.4, 0, 6.29); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(24, 40 - kick, 10, 6, 0.2, 0, 6.29); ctx.fill();
-  // Arm reaching for the tether line.
+  if (p.grounded) {
+    const liftA = Math.max(0, Math.sin(t * 10.5)) * 13;
+    const liftB = Math.max(0, -Math.sin(t * 10.5)) * 13;
+    ctx.beginPath(); ctx.moveTo(2, 6); ctx.lineTo(-4 + stride * 24, 30 - liftA); ctx.lineTo(-6 + stride * 32, 44 - liftA); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(10, 6); ctx.lineTo(12 - stride * 24, 30 - liftB); ctx.lineTo(14 - stride * 32, 44 - liftB); ctx.stroke();
+    ctx.fillStyle = '#5c4028';
+    ctx.beginPath(); ctx.ellipse(-2 + stride * 34, 47 - liftA, 11, 6, 0.15, 0, 6.29); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(18 - stride * 34, 47 - liftB, 11, 6, 0.15, 0, 6.29); ctx.fill();
+  } else {
+    const kick = Math.sin(t * 7) * 4;
+    ctx.beginPath(); ctx.moveTo(2, 6); ctx.lineTo(-16, 34 + kick); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(10, 6); ctx.lineTo(20, 36 - kick); ctx.stroke();
+    ctx.fillStyle = '#5c4028';
+    ctx.beginPath(); ctx.ellipse(-19, 38 + kick, 10, 6, 0.4, 0, 6.29); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(24, 40 - kick, 10, 6, 0.2, 0, 6.29); ctx.fill();
+  }
+  // Arms: carrying a parcel on foot, reaching for the tether in the air.
   ctx.strokeStyle = '#e8483a'; ctx.lineWidth = 11;
-  ctx.beginPath(); ctx.moveTo(12, -40);
-  ctx.lineTo(s.tether ? 44 : 34, s.tether ? -58 : -16 + Math.sin(t * 5) * 5);
-  ctx.stroke();
-  ctx.fillStyle = '#f2c49b';
-  ctx.beginPath(); ctx.arc(s.tether ? 46 : 36, s.tether ? -60 : -14, 8, 0, 6.29); ctx.fill();
+  if (p.grounded) {
+    ctx.beginPath(); ctx.moveTo(12, -40); ctx.lineTo(30, -18 + stride * 4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(6, -36); ctx.lineTo(24, -10 - stride * 4); ctx.stroke();
+    ctx.fillStyle = '#c98d4b'; ctx.fillRect(20, -30, 34, 27);
+    ctx.strokeStyle = '#8a5f2c'; ctx.lineWidth = 3; ctx.strokeRect(20, -30, 34, 27);
+    ctx.beginPath(); ctx.moveTo(37, -30); ctx.lineTo(37, -3); ctx.stroke();
+    ctx.fillStyle = '#fff6e0'; ctx.fillRect(42, -25, 10, 8);
+    ctx.fillStyle = '#d63c2e'; ctx.fillRect(42, -25, 10, 3);
+  } else {
+    ctx.beginPath(); ctx.moveTo(12, -40);
+    ctx.lineTo(s.tether ? 44 : 34, s.tether ? -58 : -16 + Math.sin(t * 5) * 5);
+    ctx.stroke();
+    ctx.fillStyle = '#f2c49b';
+    ctx.beginPath(); ctx.arc(s.tether ? 46 : 36, s.tether ? -60 : -14, 8, 0, 6.29); ctx.fill();
+  }
   // Hooded head with goggles and scarf.
   ctx.fillStyle = '#f2c49b';
   ctx.beginPath(); ctx.arc(12, -62, 17, 0, 6.29); ctx.fill();
@@ -865,6 +1053,270 @@ function drawCourier(ctx, x, y, s, t) {
   ctx.beginPath(); ctx.moveTo(2, -48);
   ctx.quadraticCurveTo(-24, -44 + wave, -42 - pose.flare * 16, -34 + wave * 1.4);
   ctx.stroke();
+  ctx.restore();
+}
+
+// The wind-skiff: a wing-sailed sky boat big enough to own the
+// foreground — curved wooden hull, two cream wing-sails with red
+// tips, mast and rigging, parcel cargo, lanterns, a rudder fin
+// below and wind streaming off the sails. Moored, the wings fold;
+// under way they spread and the courier stands at the helm wheel.
+function drawWindSkiff(ctx, x, y, scale, s, t, opts = {}) {
+  const facing = s.player.facing >= 0 ? 1 : -1;
+  const bank = ((s.skiff?.bankDeg ?? 0) * Math.PI) / 180;
+  const bob = Math.sin(t * 1.6) * 8;
+  ctx.save();
+  ctx.translate(x, y + bob);
+  ctx.scale(facing * scale, scale);
+  ctx.rotate(bank + Math.sin(t * 1.3) * 0.02);
+  const spread = opts.moored ? 0.42 : 1;
+  const flap = Math.sin(t * 3.4) * 9;
+  // Wake ribbons streaming astern.
+  if (!opts.moored) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      ctx.lineWidth = 6 - i * 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-168, 26 + i * 20);
+      ctx.quadraticCurveTo(-268, 8 + i * 26 + Math.sin(t * 5 + i * 2) * 12, -368, 34 + i * 22);
+      ctx.stroke();
+    }
+  }
+  // Far wing-sail (behind mast, shaded).
+  ctx.fillStyle = '#e8d9b8';
+  ctx.beginPath();
+  ctx.moveTo(6, -196);
+  ctx.quadraticCurveTo(-120 * spread, -268 - flap, -212 * spread, -196);
+  ctx.quadraticCurveTo(-118 * spread, -148, 2, -128);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(122,90,56,0.8)'; ctx.lineWidth = 4; ctx.stroke();
+  // Mast + rigging.
+  ctx.strokeStyle = '#5c4028'; ctx.lineWidth = 11; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(0, 6); ctx.lineTo(4, -228); ctx.stroke();
+  ctx.strokeStyle = 'rgba(60,40,20,0.75)'; ctx.lineWidth = 3.4;
+  ctx.beginPath(); ctx.moveTo(4, -224); ctx.lineTo(178, -26); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(4, -224); ctx.lineTo(-178, -18); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(4, -160); ctx.lineTo(150, -30); ctx.stroke();
+  // Near wing-sail: the big cream wing with a red tip and guild stripe.
+  const sail = ctx.createLinearGradient(0, -240, 190, -60);
+  sail.addColorStop(0, '#fff6e0'); sail.addColorStop(1, '#f2d9a0');
+  ctx.fillStyle = sail;
+  ctx.beginPath();
+  ctx.moveTo(10, -222);
+  ctx.quadraticCurveTo(128 * spread, -282 + flap, 226 * spread, -188);
+  ctx.quadraticCurveTo(132 * spread, -118, 14, -104);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#8a6a44'; ctx.lineWidth = 4.5; ctx.stroke();
+  ctx.fillStyle = '#d63c2e';
+  ctx.beginPath();
+  ctx.moveTo(226 * spread, -188);
+  ctx.quadraticCurveTo(178 * spread, -228 + flap * 0.6, 150 * spread, -196);
+  ctx.quadraticCurveTo(182 * spread, -158, 206 * spread, -164);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(214,60,46,0.75)'; ctx.lineWidth = 9;
+  ctx.beginPath();
+  ctx.moveTo(18, -168);
+  ctx.quadraticCurveTo(110 * spread, -196, 196 * spread, -182);
+  ctx.stroke();
+  // Sail ribs.
+  ctx.strokeStyle = 'rgba(138,106,68,0.55)'; ctx.lineWidth = 3;
+  for (const f of [0.32, 0.58, 0.82]) {
+    ctx.beginPath();
+    ctx.moveTo(12, -214 + f * 96);
+    ctx.quadraticCurveTo(120 * spread, -238 + f * 108, 218 * spread, -190 + f * 14);
+    ctx.stroke();
+  }
+  // Red pennant on the masthead.
+  ctx.fillStyle = '#d63c2e';
+  ctx.beginPath();
+  ctx.moveTo(4, -232);
+  ctx.quadraticCurveTo(-38, -240 + Math.sin(t * 7) * 6, -72, -224 + Math.sin(t * 7 + 1) * 8);
+  ctx.quadraticCurveTo(-36, -216, 4, -212);
+  ctx.closePath(); ctx.fill();
+  // Hull: deep curved boat with a raised bow and stern castle.
+  const hull = ctx.createLinearGradient(0, -40, 0, 92);
+  hull.addColorStop(0, '#a85f36'); hull.addColorStop(0.55, '#8a4a2c'); hull.addColorStop(1, '#5c2e1a');
+  ctx.fillStyle = hull;
+  ctx.beginPath();
+  ctx.moveTo(-196, -34);
+  ctx.quadraticCurveTo(-150, 58, -42, 82);
+  ctx.quadraticCurveTo(80, 96, 168, 34);
+  ctx.quadraticCurveTo(196, 10, 204, -44);
+  ctx.lineTo(158, -30);
+  ctx.quadraticCurveTo(60, -6, -60, -8);
+  ctx.quadraticCurveTo(-150, -10, -196, -34);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#3c2012'; ctx.lineWidth = 5; ctx.stroke();
+  // Hull planking + gold trim stripe.
+  ctx.strokeStyle = 'rgba(60,32,18,0.55)'; ctx.lineWidth = 3.4;
+  for (const yy of [14, 38, 60]) {
+    ctx.beginPath();
+    ctx.moveTo(-168 + yy * 0.7, yy - 14);
+    ctx.quadraticCurveTo(0, yy + 22, 168 - yy * 0.8, yy - 22);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#ffd94d'; ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(-192, -30);
+  ctx.quadraticCurveTo(0, 4, 200, -40);
+  ctx.stroke();
+  // Deck, stern castle and bow lantern.
+  ctx.fillStyle = '#c98d4b';
+  ctx.beginPath();
+  ctx.moveTo(-168, -26); ctx.quadraticCurveTo(0, 0, 172, -32); ctx.lineTo(150, -14);
+  ctx.quadraticCurveTo(0, 14, -146, -10); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#7a4a2c'; ctx.fillRect(-196, -78, 62, 48);
+  ctx.fillStyle = '#b84a32';
+  ctx.beginPath(); ctx.moveTo(-204, -76); ctx.lineTo(-165, -104); ctx.lineTo(-126, -76); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffd94d';
+  ctx.shadowColor = '#ffb347'; ctx.shadowBlur = 18;
+  ctx.beginPath(); ctx.arc(196, -58, 11, 0, 6.29); ctx.fill();
+  ctx.beginPath(); ctx.arc(-196, -92, 8, 0, 6.29); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#5c4028'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(188, -34); ctx.lineTo(196, -50); ctx.stroke();
+  // Parcel cargo lashed amidships — this boat works for a living.
+  for (const [cx, cy, w, h, c] of [[-96, -52, 52, 40, '#a87c4c'], [-40, -58, 46, 46, '#c98d4b'], [-70, -92, 42, 38, '#8a6a44'], [66, -50, 44, 36, '#a87c4c']]) {
+    ctx.fillStyle = c; ctx.fillRect(cx, cy, w, h);
+    ctx.strokeStyle = '#6b4a2c'; ctx.lineWidth = 3.4; ctx.strokeRect(cx, cy, w, h);
+    ctx.beginPath(); ctx.moveTo(cx + w / 2, cy); ctx.lineTo(cx + w / 2, cy + h); ctx.stroke();
+  }
+  ctx.fillStyle = '#fff6e0'; ctx.fillRect(-62, -84, 24, 16);
+  ctx.fillStyle = '#d63c2e'; ctx.fillRect(-62, -84, 24, 5);
+  // Rudder fin below the hull, steering the sky.
+  ctx.fillStyle = '#6b3a22';
+  ctx.beginPath();
+  ctx.moveTo(-30, 84); ctx.lineTo(36, 88); ctx.lineTo(6, 152); ctx.lineTo(-44, 138);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#ffd94d'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(-38, 132); ctx.lineTo(2, 146); ctx.stroke();
+  // Helm wheel + courier standing to it.
+  if (opts.courier) drawHelmCourier(ctx, 118, -18, s, t);
+  ctx.restore();
+}
+
+function drawHelmCourier(ctx, x, y, s, t) {
+  ctx.save();
+  ctx.translate(x, y);
+  const wave = Math.sin(t * 9) * 8;
+  // Flowing red cloak behind the helm.
+  const cloak = ctx.createLinearGradient(0, -96, -80, 0);
+  cloak.addColorStop(0, '#e8483a'); cloak.addColorStop(1, '#9c1f16');
+  ctx.fillStyle = cloak;
+  ctx.beginPath();
+  ctx.moveTo(4, -94);
+  ctx.quadraticCurveTo(-58, -88 + wave, -96, -52 + wave);
+  ctx.quadraticCurveTo(-60, -40, -74, -8 - wave);
+  ctx.quadraticCurveTo(-30, -18, -4, -6);
+  ctx.quadraticCurveTo(8, -48, 10, -78);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(90,10,6,0.55)'; ctx.lineWidth = 3; ctx.stroke();
+  // Legs braced on deck, body, belt, satchel.
+  ctx.strokeStyle = '#24344c'; ctx.lineWidth = 12; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-2, -34); ctx.lineTo(-14, 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(10, -34); ctx.lineTo(22, 2); ctx.stroke();
+  ctx.fillStyle = '#5c4028';
+  ctx.beginPath(); ctx.ellipse(-17, 5, 11, 6, 0.2, 0, 6.29); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(26, 5, 11, 6, 0.2, 0, 6.29); ctx.fill();
+  ctx.fillStyle = '#2e4a6b';
+  ctx.beginPath(); ctx.moveTo(-12, -92); ctx.lineTo(18, -92); ctx.lineTo(15, -30); ctx.lineTo(-9, -30); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffd94d'; ctx.fillRect(-10, -52, 27, 8);
+  ctx.fillStyle = '#c98d4b'; ctx.fillRect(-30, -46, 24, 21);
+  ctx.strokeStyle = '#8a5f2c'; ctx.lineWidth = 2.5; ctx.strokeRect(-30, -46, 24, 21);
+  // Arms forward to the wheel (tether hand raised when the line is out).
+  ctx.strokeStyle = '#e8483a'; ctx.lineWidth = 12;
+  ctx.beginPath(); ctx.moveTo(14, -82); ctx.lineTo(48, -64); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(10, -76);
+  ctx.lineTo(s.tether ? 52 : 44, s.tether ? -108 : -46);
+  ctx.stroke();
+  ctx.fillStyle = '#f2c49b';
+  ctx.beginPath(); ctx.arc(50, -63, 8.5, 0, 6.29); ctx.fill();
+  ctx.beginPath(); ctx.arc(s.tether ? 54 : 46, s.tether ? -110 : -45, 8.5, 0, 6.29); ctx.fill();
+  // Helm wheel.
+  ctx.strokeStyle = '#6b4a2c'; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.arc(58, -58, 27, 0, 6.29); ctx.stroke();
+  ctx.lineWidth = 5;
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 4 + Math.sin(t * 1.2) * 0.14;
+    ctx.beginPath();
+    ctx.moveTo(58 - Math.cos(a) * 34, -58 - Math.sin(a) * 34);
+    ctx.lineTo(58 + Math.cos(a) * 34, -58 + Math.sin(a) * 34);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#ffd94d';
+  ctx.beginPath(); ctx.arc(58, -58, 7, 0, 6.29); ctx.fill();
+  // Hooded head, goggles, gold scarf streaming.
+  ctx.fillStyle = '#f2c49b';
+  ctx.beginPath(); ctx.arc(10, -108, 19, 0, 6.29); ctx.fill();
+  ctx.fillStyle = '#c22e20';
+  ctx.beginPath(); ctx.arc(3, -112, 21, Math.PI * 0.72, Math.PI * 1.98); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-16, -128); ctx.quadraticCurveTo(14, -146, 32, -118); ctx.quadraticCurveTo(6, -126, -16, -112); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#20304a'; ctx.fillRect(7, -118, 24, 10);
+  ctx.fillStyle = '#7ce7ff'; ctx.fillRect(21, -116, 8, 6);
+  ctx.strokeStyle = '#ffd94d'; ctx.lineWidth = 8;
+  ctx.beginPath(); ctx.moveTo(0, -92);
+  ctx.quadraticCurveTo(-34, -88 + wave, -58, -74 + wave * 1.5);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Stormheart canyon frame (shot 4): two huge tilted ruin cliffs lean
+// in from the edges, broken arches and hanging rock framing the
+// vortex — a composition nothing like the open cover vista.
+function drawStormCanyonFrame(ctx, W, H, t, pal) {
+  ctx.save();
+  for (const side of [-1, 1]) {
+    const baseX = side < 0 ? 0 : W;
+    ctx.save();
+    ctx.translate(baseX, 0);
+    ctx.scale(-side, 1); // cliff body always reaches into the frame
+    const rock = ctx.createLinearGradient(0, 0, 330, 0);
+    rock.addColorStop(0, '#241d3d'); rock.addColorStop(0.7, '#3c3358'); rock.addColorStop(1, 'rgba(70,61,94,0.25)');
+    ctx.fillStyle = rock;
+    ctx.beginPath();
+    ctx.moveTo(0, -20);
+    ctx.lineTo(150, -20);
+    ctx.quadraticCurveTo(210, 180, 168, 360);
+    ctx.quadraticCurveTo(240, 540, 196, H + 20);
+    ctx.lineTo(0, H + 20);
+    ctx.closePath(); ctx.fill();
+    // Strata seams + violet crystal veins.
+    ctx.strokeStyle = 'rgba(160,140,220,0.4)'; ctx.lineWidth = 4;
+    for (let i = 0; i < 6; i++) {
+      ctx.beginPath();
+      ctx.moveTo(8, 90 + i * 118);
+      ctx.quadraticCurveTo(110, 120 + i * 118, 196 - (i % 2) * 34, 96 + i * 118);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(199,146,255,0.85)';
+    ctx.shadowColor = '#c792ff'; ctx.shadowBlur = 14;
+    for (const [cx, cy, r] of [[70, 210, 13], [128, 430, 17], [58, 620, 11], [150, 150, 9]]) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 1.7); ctx.lineTo(cx + r * 0.7, cy); ctx.lineTo(cx, cy + r * 1.7); ctx.lineTo(cx - r * 0.7, cy);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+    // Broken ruin arch jutting from the cliff face.
+    ctx.fillStyle = '#2c2642';
+    ctx.fillRect(96, 250, 30, 190);
+    ctx.fillRect(96, 250, 128, 28);
+    ctx.save(); ctx.translate(224, 264); ctx.rotate(0.5);
+    ctx.fillRect(-14, 0, 28, 96);
+    ctx.restore();
+    // Hanging chains with rock anchors, swaying in the storm.
+    ctx.strokeStyle = 'rgba(20,16,36,0.9)'; ctx.lineWidth = 5;
+    for (const [hx, len] of [[176, 210], [132, 150]]) {
+      const sway = Math.sin(t * 1.8 + hx) * 14;
+      ctx.beginPath(); ctx.moveTo(hx, 0);
+      ctx.quadraticCurveTo(hx + sway * 0.5, len * 0.6, hx + sway, len);
+      ctx.stroke();
+      ctx.fillStyle = '#463d5e';
+      ctx.beginPath();
+      ctx.moveTo(hx + sway - 22, len); ctx.lineTo(hx + sway + 22, len); ctx.lineTo(hx + sway, len + 44);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -903,101 +1355,154 @@ function drawEndingBanner(ctx, W, H, s) {
 }
 
 export function drawWorldMap(ctx, W, H, world, s, t) {
-  const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#1c3a66'); g.addColorStop(0.6, '#3d6fb8'); g.addColorStop(1, '#e8a06a');
+  // Top-down radial sky chart: the Stormheart vortex at the centre,
+  // 48 isles in four biome quadrants and three rings around it, the
+  // 18 routes branching spoke, ring and gate across the disc.
+  const g = ctx.createRadialGradient(W * 0.43, H * 0.52, 60, W * 0.43, H * 0.52, 720);
+  g.addColorStop(0, '#3a2f63'); g.addColorStop(0.45, '#27497e'); g.addColorStop(1, '#16294d');
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  // Haze isles behind the chart so the atlas sky is never empty.
-  drawFarIsles(ctx, W, H, world, { x: 2600, y: -140 }, null);
+  const cx = 552, cy = 422, scale = 0.0795;
+  // Quadrant wedges tinted by biome, ring guides over them.
+  const quads = [
+    { a0: Math.PI / 2, a1: Math.PI, c: 'rgba(87,178,74,0.16)' },
+    { a0: Math.PI, a1: Math.PI * 1.5, c: 'rgba(217,154,60,0.16)' },
+    { a0: Math.PI * 1.5, a1: Math.PI * 2, c: 'rgba(124,231,255,0.13)' },
+    { a0: 0, a1: Math.PI / 2, c: 'rgba(199,146,255,0.18)' },
+  ];
+  for (const q of quads) {
+    ctx.fillStyle = q.c;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, 352, q.a0, q.a1); ctx.closePath(); ctx.fill();
+  }
+  ctx.strokeStyle = 'rgba(180,220,255,0.4)'; ctx.lineWidth = 2;
+  for (const ringR of [3900, 2900, 1900]) {
+    ctx.setLineDash([7, 9]);
+    ctx.beginPath(); ctx.arc(cx, cy, ringR * scale, 0, 6.29); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.strokeStyle = 'rgba(180,220,255,0.55)'; ctx.lineWidth = 2.6;
+  ctx.beginPath(); ctx.arc(cx, cy, 352, 0, 6.29); ctx.stroke();
   text(ctx, `GALEANCHOR · SKY CHART — ${world.isles.length} ISLES · ${world.routes.length} SKY-ROUTES`, 34, 52, 33, '#ffd94d');
-  const mx = (x) => 70 + (x / world.width) * (W - 140);
-  const my = (y) => 455 + y * 0.27;
-  // Cloud sea strip.
-  for (let i = 0; i < 16; i++) cloudPuff(ctx, 60 + i * 82, H - 56 + (i % 3) * 16, 74, '#ffe6b0', 0.9);
-  // The 18 named sky-routes of the atlas, arcing between their isles
-  // and coloured by kind — the same lines the buoys mark in the sky.
+  text(ctx, 'sail the spiral inward · relight 5 beacons before the Stormheart', 36, 86, 21, '#bdf3ff', 'left', 600);
+  // Routes arcing between isles, bowed away from the vortex so the
+  // web reads as branching lanes around the centre, never through it.
   ctx.save();
-  ctx.lineWidth = 3; ctx.setLineDash([10, 8]);
+  ctx.lineWidth = 3.2; ctx.setLineDash([11, 8]);
   for (const route of world.routes) {
     const a = world.isles[route.from], b = world.isles[route.to];
-    ctx.strokeStyle = ROUTE_KIND_COLORS[route.kind] + 'd9';
+    const pa = chartPoint(a, cx, cy, scale), pb = chartPoint(b, cx, cy, scale);
+    const mxp = (pa.x + pb.x) / 2, myp = (pa.y + pb.y) / 2;
+    const dx = mxp - cx, dy = myp - cy, dl = Math.hypot(dx, dy) || 1;
+    const bow = route.shape === 'ring' ? 34 : 16;
+    ctx.strokeStyle = ROUTE_KIND_COLORS[route.kind] + 'e0';
     ctx.beginPath();
-    ctx.moveTo(mx(a.x), my(a.y) - 16);
-    ctx.quadraticCurveTo(mx(route.midX), my(route.midY) - 64, mx(b.x), my(b.y) - 16);
+    ctx.moveTo(pa.x, pa.y);
+    ctx.quadraticCurveTo(mxp + (dx / dl) * bow, myp + (dy / dl) * bow, pb.x, pb.y);
     ctx.stroke();
   }
   ctx.restore();
+  // The Stormheart vortex at the exact centre of the chart.
+  drawStormheartVortex(ctx, cx, cy - 128, cy + 150, 74, t, true);
+  text(ctx, '⚡ STORMHEART', cx, cy + 8, 25, '#f0e6ff', 'center');
   world.isles.forEach((isle, idx) => {
-    const x = mx(isle.x), y = my(isle.y), b = BIOMES[isle.biome];
-    ctx.save(); ctx.translate(x, y); ctx.rotate(isle.tilt);
-    // 48 isles share the chart width, so each glyph is drawn at atlas
-    // scale — crown, trees, house and tower still read as an isle.
-    ctx.scale(0.72, 0.82);
+    const p = chartPoint(isle, cx, cy, scale);
+    const b = BIOMES[isle.biome];
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(isle.tilt);
+    // Top-down atlas disc: rock rim, grass crown seen from above,
+    // tree canopies, rooftops and the tower at the centre. Inner
+    // rings draw larger — higher isles, closer to the chart reader.
+    const gs = isle.ring === 2 ? 0.82 : isle.ring === 1 ? 0.72 : 0.64;
+    ctx.scale(gs, gs);
     if (isle.beacon && s.campaign.lit[isle.beacon - 1]) {
-      const lg = ctx.createLinearGradient(0, -240, 0, 0);
-      lg.addColorStop(0, 'rgba(255,205,64,0)'); lg.addColorStop(1, 'rgba(255,205,64,0.85)');
-      ctx.fillStyle = lg; ctx.fillRect(-9, -240, 18, 240);
+      const lg = ctx.createRadialGradient(0, 0, 4, 0, 0, 86);
+      lg.addColorStop(0, 'rgba(255,217,77,0.9)'); lg.addColorStop(1, 'rgba(255,217,77,0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath(); ctx.arc(0, 0, 86, 0, 6.29); ctx.fill();
     }
-    // Wide flat crown, short tapering underside — an isle, not a top.
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath(); ctx.ellipse(4, 9, 42, 36, 0, 0, 6.29); ctx.fill();
     ctx.fillStyle = b.rock;
-    ctx.beginPath();
-    ctx.moveTo(-44, 0);
-    ctx.quadraticCurveTo(-38, 20, -10, 30);
-    ctx.quadraticCurveTo(0, 36, 12, 29);
-    ctx.quadraticCurveTo(38, 19, 44, 0);
-    ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(-34, 13); ctx.quadraticCurveTo(0, 22, 34, 13); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 41, 0, 6.29); ctx.fill();
     ctx.fillStyle = b.grass;
-    ctx.beginPath(); ctx.ellipse(0, -3, 45, 12, 0, 0, 6.29); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.22)';
-    ctx.beginPath(); ctx.ellipse(-12, -7, 24, 6, 0, 0, 6.29); ctx.fill();
-    // Mini trees on every isle, a mini house on every third.
-    ctx.fillStyle = '#2e7d3a';
-    ctx.beginPath(); ctx.arc(-26, -16, 9, 0, 6.29); ctx.fill();
-    ctx.beginPath(); ctx.arc(28, -14, 7.5, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#5c4028'; ctx.fillRect(-28, -12, 4, 9); ctx.fillRect(26.4, -11, 3.4, 8);
-    if (idx % 3 === 1) {
-      ctx.fillStyle = '#f2e2c4'; ctx.fillRect(12, -22, 17, 15);
-      ctx.fillStyle = '#b84a32';
-      ctx.beginPath(); ctx.moveTo(9, -21); ctx.lineTo(20.5, -32); ctx.lineTo(32, -21); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#ffd94d'; ctx.fillRect(18, -17, 5, 6);
+    ctx.beginPath(); ctx.arc(0, -2, 35, 0, 6.29); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    ctx.beginPath(); ctx.ellipse(-11, -14, 20, 12, -0.5, 0, 6.29); ctx.fill();
+    // Dirt path across the crown.
+    ctx.strokeStyle = 'rgba(201,168,106,0.9)'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-30, 14); ctx.quadraticCurveTo(0, 2, 28, -10); ctx.stroke();
+    // Tree canopies from above.
+    for (const [tx, ty, tr] of [[-22, -16, 11], [24, 12, 9], [-8, 22, 8]]) {
+      ctx.fillStyle = isle.biome === 2 ? '#dff4fb' : '#2e7d3a';
+      ctx.beginPath(); ctx.arc(tx, ty, tr, 0, 6.29); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.25)';
+      ctx.beginPath(); ctx.arc(tx - 3, ty - 3, tr * 0.45, 0, 6.29); ctx.fill();
     }
-    ctx.fillStyle = '#c9bfa8'; ctx.fillRect(-4, -40, 8, 38);
+    // Rooftops on docks and every third isle.
+    if (isle.dock || idx % 3 === 1) {
+      ctx.fillStyle = '#b84a32';
+      ctx.save(); ctx.translate(14, -18); ctx.rotate(0.4); ctx.fillRect(-11, -8, 22, 16); ctx.restore();
+      ctx.fillStyle = '#8a5aa0';
+      ctx.save(); ctx.translate(-18, 8); ctx.rotate(-0.3); ctx.fillRect(-9, -7, 18, 14); ctx.restore();
+    }
+    // Tower at the centre; beacon crystal gold lit, red dark.
+    ctx.fillStyle = '#c9bfa8';
+    ctx.beginPath(); ctx.arc(2, -2, 10, 0, 6.29); ctx.fill();
+    ctx.strokeStyle = 'rgba(70,60,45,0.6)'; ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.arc(2, -2, 10, 0, 6.29); ctx.stroke();
     ctx.fillStyle = isle.beacon ? (s.campaign.lit[isle.beacon - 1] ? '#ffd94d' : '#ff5c5c') : '#ffffff';
-    ctx.beginPath(); ctx.arc(0, -46, isle.beacon ? 8 : 4.5, 0, 6.29); ctx.fill();
+    if (isle.beacon) { ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 14; }
+    ctx.beginPath();
+    ctx.moveTo(2, -13); ctx.lineTo(9, -2); ctx.lineTo(2, 9); ctx.lineTo(-5, -2);
+    ctx.closePath(); ctx.fill();
+    ctx.shadowBlur = 0;
+    if (isle.tilt !== 0) {
+      ctx.strokeStyle = 'rgba(255,92,92,0.9)'; ctx.lineWidth = 3.4; ctx.setLineDash([8, 7]);
+      ctx.beginPath(); ctx.arc(0, 0, 47, 0, 6.29); ctx.stroke(); ctx.setLineDash([]);
+    }
     ctx.restore();
   });
-  // Route name tags on the short-named lanes, sitting above their arcs.
+  // Route name tags on three signature lanes, offset off their arcs.
   for (const route of world.routes) {
-    if (!['Rotor Lane', 'Aurora Lane', 'Pilgrim Road'].includes(route.name)) continue;
-    text(ctx, route.name, mx(route.midX), my(route.midY) - 66, 17, ROUTE_KIND_COLORS[route.kind], 'center');
+    if (!['Rotor Lane', 'Aurora Lane'].includes(route.name)) continue;
+    const a = world.isles[route.from], b = world.isles[route.to];
+    const pa = chartPoint(a, cx, cy, scale), pb = chartPoint(b, cx, cy, scale);
+    text(ctx, route.name, (pa.x + pb.x) / 2, (pa.y + pb.y) / 2 - 20, 17, ROUTE_KIND_COLORS[route.kind], 'center');
   }
-  // Labels last so no isle paints over a neighbour's name. Beacon names
-  // ride above their towers in gold; dock names stagger over two rows
-  // below, so the thirteen labels never share a line with a rival.
-  let dockRow = 0;
-  for (const isle of world.isles) {
-    if (isle.beacon) {
-      text(ctx, `BEACON #${isle.beacon}`, mx(isle.x), my(isle.y) - 52, 18, '#ffd94d', 'center');
-    } else if (isle.dock) {
-      const dy = 46 + (dockRow % 2) * 28;
-      dockRow++;
-      text(ctx, isle.name, mx(isle.x), my(isle.y) + dy, 17, '#ffffff', 'center');
-    }
+  // Labels last, placed radially by the shared atlas layout (the
+  // verifier proves zero overlaps at this exact centre and scale),
+  // each with a leader line back to its isle.
+  for (const lab of chartLabelPositions(world, cx, cy, scale)) {
+    ctx.strokeStyle = 'rgba(220,240,255,0.55)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(lab.anchorX, lab.anchorY); ctx.lineTo(lab.x, lab.y + 6); ctx.stroke();
+    text(ctx, lab.label, lab.x, lab.y + 7, lab.beacon ? 19 : 17,
+      lab.beacon ? '#ffd94d' : '#ffffff', 'center');
   }
-  // Biome labels along the top, clear of the stats panel.
-  const biomeX = [0.13, 0.38, 0.62, 0.86];
-  BIOMES.forEach((b, i) => text(ctx, b.name.toUpperCase(), W * biomeX[i], 82, 23, '#ffffff', 'center'));
-  // Collapsing cluster callout, under its tilted isle.
+  // Biome quadrant names in their own quarters of the disc.
+  const quadLabels = [
+    { name: 'VERDANT MESAS', x: 252, y: 668, c: '#a8ffb0' },
+    { name: 'AMBER SPIRES', x: 252, y: 158, c: '#ffcf8a' },
+    { name: 'FROST-CLOUD PEAKS', x: 1062, y: 228, c: '#bdf3ff' },
+    { name: 'STORMHEART RUINS', x: cx + 252, y: cy + 242, c: '#e3ccff' },
+  ];
+  for (const q of quadLabels) text(ctx, q.name, q.x, q.y, 22, q.c, 'center');
+  // Collapsing cluster callout beside its tilted isle.
   const falling = world.isles.find((i) => i.tilt < -0.1) ?? world.isles[41];
-  text(ctx, '⚠ CLUSTER FALLING', mx(falling.x), my(falling.y) + 104, 21, '#ffb0b0', 'center');
-  // Player marker.
-  const px = mx(s.player.x), py = my(s.player.y);
-  ctx.fillStyle = '#ff4040';
-  ctx.beginPath(); ctx.arc(px, py - 14, 10, 0, 6.29); ctx.fill();
-  text(ctx, 'YOU', px, py - 34, 20, '#ff8080', 'center');
+  const fp = chartPoint(falling, cx, cy, scale);
+  text(ctx, '⚠ CLUSTER FALLING', fp.x + 96, fp.y + 58, 20, '#ffb0b0', 'center');
+  // Courier + wind-skiff marker at its true chart position.
+  const pos = s.skiff && (s.mode === 'skiff' || s.skiff.aboard)
+    ? { mapX: s.skiff.mapX, mapZ: s.skiff.mapZ }
+    : (() => { const n = world.isles.reduce((best, i) => Math.abs(i.x - s.player.x) < Math.abs(best.x - s.player.x) ? i : best, world.isles[0]); return { mapX: n.mapX, mapZ: n.mapZ }; })();
+  const px = cx + pos.mapX * scale, py = cy + pos.mapZ * scale;
+  ctx.save(); ctx.translate(px, py);
+  ctx.fillStyle = '#ff4040'; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.4;
+  ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -11); ctx.lineTo(-4, 0); ctx.lineTo(-10, 11); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+  text(ctx, '⛵ YOU', px, py - 24, 20, '#ff9a9a', 'center');
   drawWorldMapPanel(ctx, W, H, world, s);
-  panel(ctx, 30, H - 118, 700, 88, 0.66);
-  text(ctx, `${world.routes.length} named sky-routes · gold dock runs · cyan thermal lanes`, 50, H - 76, 23, '#ffe6b0');
-  text(ctx, 'M closes chart · tether the towers, glide the thermals', 50, H - 42, 21, '#bdf3ff', 'left', 600);
+  // Legend, bottom-right in open sky, clear of the disc.
+  panel(ctx, W - 384, H - 132, 356, 104, 0.66);
+  text(ctx, '— gold dock runs · cyan gates', W - 364, H - 92, 21, '#ffe6b0');
+  text(ctx, '— pink beacon ring · violet storm', W - 364, H - 60, 21, '#e3ccff');
+  text(ctx, 'M closes chart · V boards the skiff', W - 364, H - 30, 19, '#bdf3ff', 'left', 600);
 }

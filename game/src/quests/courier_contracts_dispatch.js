@@ -1,7 +1,9 @@
-// Courier contracts: timed parcel runs flown along the named sky-routes
-// of the Sky Atlas. The board always offers three dock-to-dock routes at
-// different ranges; cargo eats carrying capacity, so a fat contract
-// means fewer loose materials on the same flight.
+// Courier contracts: timed parcel runs sailed in the wind-skiff along
+// the named sky-routes of the radial Sky Atlas — spoke runs inward,
+// gate crossings between quadrants, the long haul across the vortex.
+// The board always offers three dock-to-dock routes at different
+// ranges; cargo weight slows the skiff, so a fat contract means
+// trimming the wing-sails harder against the same deadline.
 
 import { dockToDockRoutes } from '../world/sky_atlas_routes.js';
 
@@ -17,7 +19,7 @@ export function dispatchCourierContracts(world, day, rand) {
     const flip = rand() > 0.5;
     const from = world.isles[flip ? route.to : route.from];
     const to = world.isles[flip ? route.from : route.to];
-    const dist = Math.abs(to.x - from.x);
+    const dist = route.distanceMeters;
     return {
       id: `C${day}-${n + 1}`,
       from: from.id,
@@ -29,9 +31,10 @@ export function dispatchCourierContracts(world, day, rand) {
       routeMeters: route.distanceMeters,
       goods: goods[Math.floor(rand() * goods.length)],
       weight: 2 + n * 2,
-      reward: Math.round(18 + dist / 90 + n * 14),
-      // Seconds allowed: generous for a tether-and-glide route, tight on foot.
-      limit: Math.round(70 + dist / 26),
+      reward: Math.round(18 + dist / 22 + n * 14),
+      // Seconds allowed: priced for a wind-skiff under full sail with
+      // one boost burn; gliding it on the cloak alone is a gamble.
+      limit: Math.round(55 + dist / 7),
       taken: false,
       done: false,
     };
@@ -40,8 +43,10 @@ export function dispatchCourierContracts(world, day, rand) {
 }
 
 export function fastestRouteSeconds(world, fromId, toId) {
-  // Tether swings plus thermal glides average ~340 px/s across the sky.
-  return Math.abs(world.isles[toId].x - world.isles[fromId].x) / 340;
+  // A boosted wind-skiff on a tailwind covers chart distance fast;
+  // the radial distance, not the unwrapped travel line, is the truth.
+  const a = world.isles[fromId], b = world.isles[toId];
+  return Math.hypot(b.mapX - a.mapX, b.mapZ - a.mapZ) / 900;
 }
 
 export function completeContract(contract, secondsUsed) {

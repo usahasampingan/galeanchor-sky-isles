@@ -1,11 +1,14 @@
-// GALEANCHOR — main loop. You are the last sky-courier: tether-swing and
-// thermal-glide across 48 floating isles on 18 named sky-routes, relight
-// 5 Sky-Beacons in order, run timed contracts between docks, and outfly
-// the Stormheart before the whole archipelago falls into the cloud sea.
+// GALEANCHOR — main loop. You are the last sky-courier: sail a
+// wing-sailed wind-skiff around the radial archipelago of 48 falling
+// sky-isles, walk the market docks on foot, tether-swing and
+// thermal-glide the gaps, relight 5 Sky-Beacons in order, run timed
+// contracts between docks, and outfly the Stormheart vortex at the
+// centre of the sky before the whole archipelago falls.
 //
-// Controls: A/D or arrows move · W/↑ jump · hold SPACE glide · CLICK or F
-// fire/release the wind-tether · SHIFT winch · E relight beacon · C take /
-// deliver contract · 1–8 craft at a dock workbench · M sky chart · B bench.
+// Controls: A/D or arrows walk / steer · W/↑ jump / climb · S descend ·
+// hold SPACE glide · CLICK or F fire/release the wind-tether · SHIFT
+// winch / skiff boost · V board or moor the wind-skiff · E relight
+// beacon · C take / deliver contract · 1–8 craft · M chart · B bench.
 
 import { generateSkyIslesWorld, nearestAnchor, seededRandom } from './world/sky_isles_worldgen.js';
 import { simulateWindField, thermalLiftAt } from './world/wind_field_simulation.js';
@@ -19,6 +22,7 @@ import { createReputation, adjustReputation, dockNpcs, npcLine } from './faction
 import { spawnMantaFlock, updateMantaFlock } from './enemies/sky_manta_flocks.js';
 import { createPilotRank, awardRankPoints, rankUnlocks } from './progression/pilot_rank_unlocks.js';
 import { renderSkyIslesWorld } from './render/sky_isles_renderer.js';
+import { createWindSkiff, boardWindSkiff, moorWindSkiff, disembarkWindSkiff, sailWindSkiff, skiffTravelVelocity } from './vehicle/wind_skiff_vehicle.js';
 
 const canvas = document.getElementById('sky');
 const ctx = canvas.getContext('2d');
@@ -44,7 +48,13 @@ const s = {
   day: 1, hour: 8.2, weather: 'clear',
   wind: simulateWindField('clear', 8.2, 1),
   tether: null,
-  message: 'A/D move · W jump · hold SPACE glide · CLICK/F tether · E relight · M sky chart',
+  // Travel modes: 'foot' walks the docks, 'skiff' sails the radial
+  // archipelago. The wind-skiff starts moored at Port Lumen pier.
+  mode: 'foot',
+  skiff: createWindSkiff(startDock),
+  skiffScale: 1,
+  vista: null,
+  message: 'A/D walk · V board the wind-skiff · F tether · E relight · M sky chart',
   msgT: 9,
   mapOpen: false, benchOpen: false,
   mantas: world.isles.filter((i) => i.nest).flatMap((i) => spawnMantaFlock(i, 5)),
@@ -126,6 +136,35 @@ function interact() {
   if (npc) say(npcLine(npc, s.weather, s.campaign.next + 1), 4);
 }
 
+// Board the wind-skiff at a pier, or moor and step ashore on foot.
+// Contracts, crafting and beacon work all happen on foot at docks;
+// the long radial crossings happen under sail.
+function toggleSkiff() {
+  const p = s.player;
+  if (s.mode === 'skiff') {
+    const dock = world.isles.find((i) => i.dock && Math.abs(i.x - p.x) < i.w / 2 + 240 && Math.abs(i.y - p.y) < 320);
+    if (!dock) { say('Sail to a market dock to moor the wind-skiff', 3); return; }
+    moorWindSkiff(s.skiff, dock);
+    disembarkWindSkiff(s.skiff);
+    s.mode = 'foot';
+    s.lastDock = dock;
+    p.x = dock.x - 205; p.y = dock.y - 42; p.vx = 0; p.vy = 0; p.grounded = true;
+    s.tether = null;
+    say(`Moored at ${dock.name} — on foot: C contract · B workbench · V sail again`, 4.5);
+    return;
+  }
+  const dock = world.isles.find((i) => i.dock && Math.abs(i.x - p.x) < i.w / 2 + 160);
+  if (!dock) { say('The wind-skiff is moored at a dock pier — walk to one', 3); return; }
+  boardWindSkiff(s.skiff);
+  s.mode = 'skiff';
+  s.skiff.mapX = dock.mapX; s.skiff.mapZ = dock.mapZ;
+  s.skiff.headingDeg = 0; s.skiff.speedKnots = 14; s.skiff.sailTrim = 0.9;
+  p.x = dock.x - 330; p.y = dock.y + 26; p.vx = 220; p.vy = 0;
+  p.grounded = false; p.gliding = false; p.facing = 1;
+  s.benchOpen = false;
+  say('Under sail! A/D steer · W/S climb/dive · SHIFT boost · F tether · V moor', 5);
+}
+
 function contractKey() {
   const dock = world.isles.find((i) => i.dock && Math.abs(i.x - s.player.x) < i.w / 2 && s.player.grounded);
   if (!dock) { say('Contracts are taken and delivered at docks', 3); return; }
@@ -159,6 +198,7 @@ addEventListener('keydown', (e) => {
   if (keys.has(k)) return;
   keys.add(k);
   if (k === 'f') toggleTether();
+  if (k === 'v') toggleSkiff();
   if (k === 'e') interact();
   if (k === 'c') contractKey();
   if (k === 'm') s.mapOpen = !s.mapOpen;
@@ -186,7 +226,6 @@ function update(dt, t) {
     // ribbons, mantas, lanterns all animate around the held pose).
     p.x = shotBase.x + Math.sin(t * 1.4) * 7;
     p.y = shotBase.y + Math.cos(t * 1.9) * 9;
-    if (s.shot === 'storm') updateMantaFlock(s.mantas, p, dt, t, false);
     return;
   }
   advanceAtmosphere(s, dt);
@@ -202,8 +241,34 @@ function update(dt, t) {
     biome: nearestBiome(),
   };
   const standing = groundIsleAt(p.x, p.y);
-  p.grounded = Boolean(standing) && p.vy >= -40 && !s.tether;
-  if (p.grounded) {
+  p.grounded = s.mode !== 'skiff' && Boolean(standing) && p.vy >= -40 && !s.tether;
+  if (s.mode === 'skiff') {
+    // Under sail: steer a chart heading, trim to the wind, boost on
+    // windcell charge. Contract cargo weight slows the boat; ion
+    // storms shake the rigging and ride the tether with lightning.
+    const climb = (keys.has('w') || keys.has('arrowup') ? 1 : 0)
+      - (keys.has('s') || keys.has('arrowdown') ? 1 : 0);
+    sailWindSkiff(s.skiff, {
+      steer: move, trim: 0, boost: keys.has('shift'), climb,
+    }, s.wind, s.weather, dt, s.activeContract);
+    const vel = skiffTravelVelocity(s.skiff);
+    p.vx = vel.vx; p.facing = vel.facing;
+    const lift = thermalLiftAt(world, s.wind, p.x, p.y);
+    p.vy = -climb * 185 - lift * 0.22 + Math.sin(t * 1.6) * 16;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.grounded = false; p.gliding = false;
+    s.skiff.x = p.x; s.skiff.y = p.y;
+    if (s.tether) {
+      const overload = tetherOverloadStep(s.tether, s.weather, dt, s.gear.lightningRod);
+      if (overload >= 100 && rand() < lightningStrikeChance(s.weather, true, s.gear.lightningRod) + 0.4) {
+        p.hp -= 15; s.tether = null;
+        burst(p.x, p.y, '#bdf3ff', 30);
+        say('Lightning rode your tether! Craft a Lightning Rod at a dock', 4.5);
+      }
+    }
+    if (s.skiff.boosting && rand() < dt * 22) burst(p.x - p.facing * 190, p.y + 40, '#57e6ff', 2);
+  } else if (p.grounded) {
     groundStep(p, dt, input, true);
     p.x += p.vx * dt;
     if (!input.jump) { p.y = standing.y - 42; p.vy = 0; }
@@ -224,8 +289,8 @@ function update(dt, t) {
     glideStep(p, dt, input, s.wind, lift, s.gear);
     if (lift > 150 && p.gliding && rand() < dt * 6) burst(p.x, p.y + 30, '#ffffff', 2);
   }
-  // Landing.
-  const landed = groundIsleAt(p.x, p.y);
+  // Landing (never under sail — the skiff moors, it does not land).
+  const landed = s.mode === 'skiff' ? null : groundIsleAt(p.x, p.y);
   if (landed && p.vy > 0 && p.y + 42 >= landed.y - 26) {
     if (p.vy > 780 && !s.gear.anchorBoots) { p.hp -= 8; say('Hard landing — Anchor Boots would help', 3); }
     p.y = landed.y - 42; p.vy = 0; p.grounded = true;
@@ -253,6 +318,7 @@ function update(dt, t) {
   if (p.y > world.cloudSeaY + 60) {
     const lost = fallRespawn(p, s.lastDock, s.inv);
     s.tether = null;
+    if (s.mode === 'skiff') { moorWindSkiff(s.skiff, s.lastDock); disembarkWindSkiff(s.skiff); s.mode = 'foot'; }
     const lostText = Object.entries(lost).filter(([, v]) => v > 0).map(([k, v]) => `${v} ${k}`).join(', ');
     say(`Fell into the cloud sea — woke at ${s.lastDock.name}${lostText ? `, lost ${lostText}` : ''}`, 5);
     cam.x = p.x + 160; cam.y = p.y - 60;
@@ -276,64 +342,97 @@ function update(dt, t) {
 function stageShot(name) {
   s.msgT = 0;
   if (name === 'cover') {
-    const hero = world.isles[19]; // Windmill Crown, Amber Spires
-    hero.w = 660; hero.towerH = 450; hero.houses = 3; hero.trees = 6;
+    // COVER VISTA: wind-skiff hero left under full wing-sail, courier
+    // at the helm, tether flying to the lit Beacon #2 tower right,
+    // Stormheart vortex + falling isle centre, radial isles in depth.
+    const hero = world.isles[16]; // Beacon Two — Amber
+    hero.w = 600; hero.towerH = 430; hero.houses = 3; hero.trees = 6;
     const anchor = { x: hero.x + hero.w * 0.34, y: hero.y - hero.towerH * 0.72 };
     s.campaign.lit = [true, true, false, false, false]; s.campaign.next = 2;
     stabiliseCluster(world, 0); stabiliseCluster(world, 1);
     s.day = 3; s.hour = 16.75; s.weather = 'gale';
     s.wind = { knots: 28, direction: -1, push: -32, thermalBoost: 1, turbulence: 0.6 };
-    s.player = { ...s.player, hp: 84, stamina: 62, vx: 540, vy: 400, facing: 1, gliding: true, grounded: false };
+    s.mode = 'skiff'; s.vista = 'cover'; s.skiffScale = 1;
+    s.skiff = {
+      ...createWindSkiff(hero), aboard: true, mooredAt: null,
+      mapX: hero.mapX + 420, mapZ: hero.mapZ + 260,
+      headingDeg: 38, speedKnots: 31, sailTrim: 0.95, boostCharge: 72, bankDeg: -6,
+    };
+    s.player = { ...s.player, hp: 84, stamina: 62, vx: 480, vy: 0, facing: 1, gliding: false, grounded: false };
     s.inv = { windcell: 3, scrap: 4, silk: 5, frostfeather: 2, stormglass: 1 };
     s.coins = 126; s.pilot = { rank: 5, points: 170 };
-    s.headingOverride = { name: 'NW', deg: 312 };
-    s.altOverride = 1420; s.questDistOverride = 420;
-    shotBase = { x: anchor.x - 600, y: anchor.y + 168 };
+    s.questDistOverride = 420;
+    cam.x = hero.x - 116; cam.y = hero.y - 210;
+    shotBase = { x: cam.x - 290, y: cam.y + 105 };
     s.player.x = shotBase.x; s.player.y = shotBase.y;
-    s.tether = { ax: anchor.x, ay: anchor.y, length: 624, kind: 'rotor', overload: 0 };
-    cam.x = anchor.x - 292; cam.y = anchor.y + 72;
+    s.skiff.x = shotBase.x; s.skiff.y = shotBase.y;
+    s.tether = { ax: anchor.x, ay: anchor.y, length: 643, kind: 'rotor', overload: 0 };
   } else if (name === 'worldmap') {
     s.campaign.lit = [true, true, false, false, false]; s.campaign.next = 2;
     stabiliseCluster(world, 0); stabiliseCluster(world, 1);
     s.day = 5; s.hour = 11; s.weather = 'thermal';
-    s.player.x = world.isles[21].x; s.player.y = world.isles[21].y - 90;
+    s.mode = 'skiff';
+    const at = world.isles[20]; // Brasswing Dock, inner Amber ring
+    s.skiff = {
+      ...createWindSkiff(at), aboard: true, mooredAt: null,
+      mapX: at.mapX + 520, mapZ: at.mapZ - 240,
+      headingDeg: 318, speedKnots: 29, sailTrim: 0.9, boostCharge: 84,
+    };
+    s.player.x = at.x; s.player.y = at.y - 90;
     s.mapOpen = true;
     shotBase = { x: s.player.x, y: s.player.y };
   } else if (name === 'dock') {
+    // ON-FOOT DOCK: courier walking the pier with a parcel, wind-skiff
+    // moored alongside with wings folded, market + workbench right.
     const dock = world.isles[0];
     s.day = 2; s.hour = 10.6; s.weather = 'thermal';
     s.wind = simulateWindField('thermal', 10.6, 2);
-    s.player = { ...s.player, hp: 96, stamina: 88, vx: 0, vy: 0, facing: 1, grounded: true };
+    s.mode = 'foot'; s.vista = null;
+    s.skiff = createWindSkiff(dock);
+    s.player = { ...s.player, hp: 96, stamina: 88, vx: 195, vy: 0, facing: 1, grounded: true, gliding: false };
     s.inv = { windcell: 6, scrap: 5, silk: 7, frostfeather: 2, stormglass: 2 };
     s.coins = 148; s.pilot = { rank: 4, points: 128 };
     s.gear = { gliderCloth: true };
     s.benchOpen = true;
     s.questDistOverride = 437;
-    shotBase = { x: dock.x - 232, y: dock.y - 42 };
+    shotBase = { x: dock.x - 205, y: dock.y - 42 };
     s.player.x = shotBase.x; s.player.y = shotBase.y;
-    cam.x = dock.x - 175; cam.y = dock.y - 150;
+    cam.x = dock.x - 150; cam.y = dock.y - 170;
   } else if (name === 'storm') {
+    // STORMHEART CANYON: a new composition, not a cover repeat — ruin
+    // cliffs frame the vortex, mantas dive huge through lightning,
+    // the skiff sails centre-frame toward dark Beacon #5, tether
+    // crackling with overload.
     const last = world.isles[47];
-    s.campaign.lit = [true, true, true, true, true]; s.campaign.next = 5;
-    for (let b = 0; b < 5; b++) stabiliseCluster(world, b);
+    last.w = 560; last.towerH = 400;
+    s.campaign.lit = [true, true, true, true, false]; s.campaign.next = 4;
+    for (let b = 0; b < 4; b++) stabiliseCluster(world, b);
     s.day = 4; s.hour = 21.5; s.weather = 'ion';
     s.wind = { knots: 38, direction: -1, push: -44, thermalBoost: 0.55, turbulence: 1 };
-    s.player = { ...s.player, hp: 71, stamina: 44, vx: 460, vy: 300, facing: 1, gliding: true, grounded: false };
+    s.mode = 'skiff'; s.vista = 'canyon'; s.skiffScale = 0.94;
+    s.skiff = {
+      ...createWindSkiff(last), aboard: true, mooredAt: null,
+      mapX: last.mapX - 380, mapZ: last.mapZ - 300,
+      headingDeg: 24, speedKnots: 26, sailTrim: 0.82, boostCharge: 38, riggingStress: 64, bankDeg: 8,
+    };
+    s.player = { ...s.player, hp: 71, stamina: 44, vx: 400, vy: 0, facing: 1, gliding: false, grounded: false };
     s.inv = { windcell: 2, scrap: 3, silk: 2, frostfeather: 1, stormglass: 3 };
     s.coins = 212; s.pilot = { rank: 8, points: 300 };
     s.gear = { stormLantern: true, winchReel: true };
+    s.questDistOverride = 180;
     const anchor = { x: last.x + last.w * 0.18, y: last.y - last.towerH };
-    shotBase = { x: anchor.x - 540, y: anchor.y + 205 };
+    cam.x = last.x - 210; cam.y = last.y - 260;
+    shotBase = { x: cam.x, y: cam.y + 185 };
     s.player.x = shotBase.x; s.player.y = shotBase.y;
-    s.tether = { ax: anchor.x, ay: anchor.y, length: 578, kind: 'tower', overload: 87 };
-    cam.x = anchor.x - 252; cam.y = anchor.y + 104;
-    // Manta flock diving on the courier through the storm.
+    s.skiff.x = shotBase.x; s.skiff.y = shotBase.y;
+    s.tether = { ax: anchor.x, ay: anchor.y, length: 430, kind: 'tower', overload: 87 };
+    // Manta flock diving across the canyon, silhouetted on the vortex.
     s.mantas = spawnMantaFlock(last, 6).map((m, i) => ({
       ...m,
-      homeX: shotBase.x - 120, homeY: shotBase.y - 170,
-      x: shotBase.x - 390 + i * 128,
-      y: shotBase.y - 300 + (i % 3) * 112,
-      vx: 190, vy: 60, state: 'dive',
+      homeX: shotBase.x, homeY: shotBase.y - 260,
+      x: shotBase.x - 380 + i * 145,
+      y: shotBase.y - 470 + (i % 3) * 105,
+      vx: 210, vy: 70, state: 'dive',
     }));
   }
 }
@@ -351,4 +450,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Headless playtest / screenshot harness hooks.
-window.__gale = { state: s, world, cam, toggleTether, interact };
+window.__gale = { state: s, world, cam, toggleTether, toggleSkiff, interact };
