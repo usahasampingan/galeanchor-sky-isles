@@ -8,6 +8,7 @@ import { questText, stableIsleCount } from '../quests/beacon_relight_campaign.js
 import { RECIPES, recipeCostText, MATERIALS } from '../crafting/sky_workbench_recipes.js';
 import { FACTIONS, reputationTier } from '../factions/sky_guild_reputation.js';
 import { BIOMES } from '../world/sky_isles_worldgen.js';
+import { nearestSkyRoute, ROUTE_KIND_COLORS } from '../world/sky_atlas_routes.js';
 
 const FONT = '"Trebuchet MS", "Segoe UI", Arial, sans-serif';
 
@@ -33,6 +34,36 @@ function text(ctx, str, x, y, size, color = '#ffffff', align = 'left', weight = 
   ctx.restore();
 }
 
+function measuredWidth(ctx, str, size, weight = 800) {
+  ctx.save();
+  ctx.font = `${weight} ${size}px ${FONT}`;
+  const w = ctx.measureText(str).width;
+  ctx.restore();
+  return w;
+}
+
+// The quest line must always sit inside its panel, whatever route the
+// courier is shadowing: try the full line first, then drop "via", then
+// shorten a three-word route name to its first and last words
+// ("Honeywind Survey Line" -> "Honeywind Line"), and only then shrink
+// the font — measured against the real canvas font, never guessed.
+function fitQuestLine(ctx, quest, routeName, maxW, size) {
+  const words = routeName ? routeName.split(' ') : [];
+  const shortRoute = words.length > 2 ? `${words[0]} ${words[words.length - 1]}` : routeName;
+  const candidates = routeName
+    ? [`◆ ${quest} · via ${routeName}`, `◆ ${quest} · ${routeName}`, `◆ ${quest} · ${shortRoute}`]
+    : [`◆ ${quest}`];
+  for (const str of candidates) {
+    if (measuredWidth(ctx, str, size) <= maxW) return { str, size };
+  }
+  let str = candidates[candidates.length - 1];
+  let fitted = Math.max(18, Math.floor(size * maxW / measuredWidth(ctx, str, size)));
+  while (measuredWidth(ctx, str, fitted) > maxW && str.length > 12) {
+    str = `${str.slice(0, -2).trimEnd()}…`;
+  }
+  return { str, size: fitted };
+}
+
 export function drawHudCompassQuestTracker(ctx, W, H, world, s) {
   const p = s.player;
   // Vitals, top-left.
@@ -52,10 +83,13 @@ export function drawHudCompassQuestTracker(ctx, W, H, world, s) {
   const shortWeather = { clear: 'CLEAR', thermal: 'THERMAL', gale: 'GALE', ion: 'ION STORM' }[s.weather];
   panel(ctx, 908, 14, 356, 58);
   text(ctx, `DAY ${String(s.day).padStart(2, '0')} · ${formatClock(s.hour)} · ${shortWeather}`, 1086, 54, 26, '#ffe6b0', 'center');
-  // Quest tracker under the compass.
+  // Quest tracker under the compass, naming the charted sky-route the
+  // courier is shadowing so the atlas is the navigation system.
   const dist = s.questDistOverride ?? questDistance(world, s);
-  panel(ctx, 436, 82, 456, 52, 0.55);
-  text(ctx, `◆ ${questText(s.campaign, dist)}`, 664, 118, 27, '#ffd94d', 'center');
+  const near = nearestSkyRoute(world, p.x, p.y);
+  panel(ctx, 436, 82, 616, 52, 0.55);
+  const quest = fitQuestLine(ctx, questText(s.campaign, dist), near?.route.name, 616 - 36, 25);
+  text(ctx, quest.str, 744, 108 + quest.size * 0.36, quest.size, '#ffd94d', 'center');
   if (s.tether && s.weather === 'ion') {
     panel(ctx, W / 2 - 300, 146, 600, 54, 0.7);
     text(ctx, `ION STORM · TETHER OVERLOAD ${Math.round(s.tether.overload)}%`, W / 2, 184, 30, '#9be7ff', 'center');
@@ -82,24 +116,30 @@ export function drawRadarMinimap(ctx, W, H, world, s) {
   panel(ctx, mx, my, mw, mh, 0.84);
   text(ctx, 'SKY CHART', mx + 16, my + 30, 20, '#bdf3ff');
   const sx = (x) => mx + 18 + (x / world.width) * (mw - 36);
-  const sy = (y) => my + 52 + ((y + 1500) / 2600) * (mh - 76);
-  // Courier route across the beacons.
+  // Spread the 48 isles over the full chart height using the real
+  // altitude range of this generated sky, not a fixed guess.
+  const ys = world.isles.map((i) => i.y);
+  const yMin = Math.min(...ys) - 160, yMax = Math.max(...ys) + 160;
+  const sy = (y) => my + 44 + ((y - yMin) / (yMax - yMin)) * (mh - 92);
+  // All 18 named sky-routes, coloured by kind, under the isle dots.
   ctx.save();
-  ctx.strokeStyle = 'rgba(255,217,77,0.9)';
-  ctx.lineWidth = 2.5;
-  ctx.setLineDash([7, 6]);
-  ctx.beginPath();
-  const route = world.isles.filter((i) => i.dock || i.beacon);
-  route.forEach((isle, i) => { if (i === 0) ctx.moveTo(sx(isle.x), sy(isle.y)); else ctx.lineTo(sx(isle.x), sy(isle.y)); });
-  ctx.stroke();
+  ctx.lineWidth = 1.8;
+  for (const route of world.routes) {
+    const a = world.isles[route.from], b = world.isles[route.to];
+    ctx.strokeStyle = ROUTE_KIND_COLORS[route.kind] + 'b3';
+    ctx.beginPath();
+    ctx.moveTo(sx(a.x), sy(a.y));
+    ctx.quadraticCurveTo(sx(route.midX), sy(route.midY) - 14, sx(b.x), sy(b.y));
+    ctx.stroke();
+  }
   ctx.restore();
   for (const isle of world.isles) {
     ctx.fillStyle = BIOMES[isle.biome].grass;
-    ctx.beginPath(); ctx.ellipse(sx(isle.x), sy(isle.y), isle.beacon ? 8 : 5.5, 3.6, 0, 0, 6.29); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(sx(isle.x), sy(isle.y), isle.beacon ? 6.5 : 4.2, 3, 0, 0, 6.29); ctx.fill();
     if (isle.beacon) {
       const lit = s.campaign.lit[isle.beacon - 1];
       ctx.fillStyle = lit ? '#ffd94d' : '#ff5c5c';
-      ctx.beginPath(); ctx.arc(sx(isle.x), sy(isle.y) - 9, 4.5, 0, 6.29); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx(isle.x), sy(isle.y) - 8, 4, 0, 6.29); ctx.fill();
     }
   }
   // Player arrow.
@@ -111,11 +151,12 @@ export function drawRadarMinimap(ctx, W, H, world, s) {
   ctx.beginPath(); ctx.moveTo(11, 0); ctx.lineTo(-7, -7); ctx.lineTo(-7, 7); ctx.closePath(); ctx.fill();
   ctx.restore();
   text(ctx, `STORM IN ${stormPressure(s.day, s.campaign.lit.filter(Boolean).length)} DAYS`, mx + mw - 16, my + 30, 19, '#ffb0b0', 'right');
+  text(ctx, `${world.isles.length} ISLES · ${world.routes.length} SKY-ROUTES`, mx + mw / 2, my + mh - 14, 19, '#ffe6b0', 'center');
 }
 
 export function drawWorkbenchPanel(ctx, W, H, s) {
   const pw = 418, px = W - pw - 16, py = 150;
-  panel(ctx, px, py, pw, 566, 0.86);
+  panel(ctx, px, py, pw, 602, 0.86);
   text(ctx, 'SKY-WORKBENCH', px + 22, py + 40, 30, '#ffd94d');
   text(ctx, 'press 1–8 to craft at a dock', px + 22, py + 68, 19, '#bdf3ff', 'left', 600);
   RECIPES.forEach((r, i) => {
@@ -133,16 +174,17 @@ export function drawWorkbenchPanel(ctx, W, H, s) {
   }
   const c = s.contracts[0];
   if (c) {
-    text(ctx, `Contract: ${c.goods}`, px + 22, y + 8, 21, '#bdf3ff', 'left', 700);
-    text(ctx, `→ ${c.toName} · ${c.reward} coins · ${c.limit}s`, px + 22, y + 38, 21, '#ffe6b0', 'left', 700);
+    text(ctx, `Contract: ${c.goods} → ${c.toName}`, px + 22, y + 8, 20, '#bdf3ff', 'left', 700);
+    text(ctx, `via ${c.routeName}`, px + 22, y + 36, 20, '#ffe6b0', 'left', 700);
+    text(ctx, `${c.routeMeters}m · ${c.reward} coins · ${c.limit}s`, px + 22, y + 64, 20, '#bdf3ff', 'left', 700);
   }
 }
 
 export function drawWorldMapPanel(ctx, W, H, world, s) {
   panel(ctx, W - 480, 96, 464, 104, 0.84);
   const lit = s.campaign.lit.filter(Boolean).length;
-  text(ctx, `BEACONS ${lit}/5 · ISLES STABLE ${stableIsleCount(world)}/24`, W - 248, 140, 26, '#ffd94d', 'center');
-  text(ctx, `STORM IN ${stormPressure(s.day, lit)} DAYS · DAY ${String(s.day).padStart(2, '0')}`, W - 248, 180, 25, '#ffb0b0', 'center');
+  text(ctx, `BEACONS ${lit}/5 · ISLES STABLE ${stableIsleCount(world)}/${world.isles.length}`, W - 248, 140, 26, '#ffd94d', 'center');
+  text(ctx, `${world.routes.length} SKY-ROUTES · STORM IN ${stormPressure(s.day, lit)} DAYS`, W - 248, 180, 25, '#ffb0b0', 'center');
 }
 
 export { MATERIALS, panel, text };

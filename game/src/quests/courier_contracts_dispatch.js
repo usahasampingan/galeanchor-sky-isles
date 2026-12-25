@@ -1,22 +1,32 @@
-// Courier contracts: timed parcel runs between docks. The board always
-// offers three routes at different ranges; cargo eats carrying capacity,
-// so a fat contract means fewer loose materials on the same flight.
+// Courier contracts: timed parcel runs flown along the named sky-routes
+// of the Sky Atlas. The board always offers three dock-to-dock routes at
+// different ranges; cargo eats carrying capacity, so a fat contract
+// means fewer loose materials on the same flight.
+
+import { dockToDockRoutes } from '../world/sky_atlas_routes.js';
 
 export function dispatchCourierContracts(world, day, rand) {
-  const docks = world.isles.filter((i) => i.dock);
   const goods = ['telescope lenses', 'stormglass vials', 'guild mail', 'rotor blades', 'monk incense', 'frostfeather cloaks'];
-  const contracts = [];
-  for (let n = 0; n < 3; n++) {
-    const from = docks[Math.floor(rand() * docks.length)];
-    let to = docks[Math.floor(rand() * docks.length)];
-    if (to.id === from.id) to = docks[(docks.indexOf(from) + 1 + n) % docks.length];
+  // Short, medium and long haul, drawn from the charted dock routes so
+  // every contract names a line the player can see on the sky chart.
+  const lanes = [...dockToDockRoutes(world.routes)].sort((a, b) => a.distanceMeters - b.distanceMeters);
+  const third = Math.max(1, Math.floor(lanes.length / 3));
+  const bands = [lanes.slice(0, third), lanes.slice(third, third * 2), lanes.slice(third * 2)];
+  const contracts = bands.map((band, n) => {
+    const route = band[Math.floor(rand() * band.length)] ?? lanes[n % lanes.length];
+    const flip = rand() > 0.5;
+    const from = world.isles[flip ? route.to : route.from];
+    const to = world.isles[flip ? route.from : route.to];
     const dist = Math.abs(to.x - from.x);
-    contracts.push({
+    return {
       id: `C${day}-${n + 1}`,
       from: from.id,
       to: to.id,
       fromName: from.name,
       toName: to.name,
+      routeName: route.name,
+      routeKind: route.kind,
+      routeMeters: route.distanceMeters,
       goods: goods[Math.floor(rand() * goods.length)],
       weight: 2 + n * 2,
       reward: Math.round(18 + dist / 90 + n * 14),
@@ -24,8 +34,8 @@ export function dispatchCourierContracts(world, day, rand) {
       limit: Math.round(70 + dist / 26),
       taken: false,
       done: false,
-    });
-  }
+    };
+  });
   return contracts;
 }
 
@@ -41,6 +51,6 @@ export function completeContract(contract, secondsUsed) {
 }
 
 export function rescueFallenCourier(world, rand) {
-  const isle = world.isles[3 + Math.floor(rand() * 18)];
+  const isle = world.isles[3 + Math.floor(rand() * 42)];
   return { isle: isle.id, name: isle.name, reward: 30, x: isle.x + 60, y: isle.y };
 }

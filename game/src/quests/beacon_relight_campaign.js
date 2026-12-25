@@ -28,11 +28,16 @@ export function relightBeacon(campaign, inventory, beaconIndex) {
   return { ok: true, litCount: campaign.lit.filter(Boolean).length };
 }
 
+// Each beacon anchors one stretch of the 48-isle sky: the first three
+// hold a whole 12-isle biome each, the last two split the Stormheart
+// Ruins between them.
+export const BEACON_CLUSTERS = [[0, 12], [12, 24], [24, 36], [36, 44], [44, 48]];
+
 export function stabiliseCluster(world, beaconIndex) {
-  // Lighting a beacon levels the tilt of its six-isle biome cluster.
-  const from = Math.min(18, beaconIndex * 6);
+  // Lighting a beacon levels the tilt of every isle in its cluster.
+  const [from, to] = BEACON_CLUSTERS[beaconIndex];
   let healed = 0;
-  for (let i = from; i < Math.min(24, from + 6); i++) {
+  for (let i = from; i < Math.min(world.isles.length, to); i++) {
     if (!world.isles[i].stable) healed++;
     world.isles[i].stable = true;
     world.isles[i].tilt = 0;

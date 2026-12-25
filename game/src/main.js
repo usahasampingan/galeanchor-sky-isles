@@ -1,7 +1,7 @@
 // GALEANCHOR — main loop. You are the last sky-courier: tether-swing and
-// thermal-glide across 24 floating isles, relight 5 Sky-Beacons in order,
-// run timed contracts between docks, and outfly the Stormheart before the
-// whole archipelago falls into the cloud sea.
+// thermal-glide across 48 floating isles on 18 named sky-routes, relight
+// 5 Sky-Beacons in order, run timed contracts between docks, and outfly
+// the Stormheart before the whole archipelago falls into the cloud sea.
 //
 // Controls: A/D or arrows move · W/↑ jump · hold SPACE glide · CLICK or F
 // fire/release the wind-tether · SHIFT winch · E relight beacon · C take /
@@ -143,7 +143,7 @@ function contractKey() {
   const offer = s.contracts.find((c) => c.from === dock.id) ?? s.contracts[0];
   s.activeContract = offer;
   s.contractTimer = 0;
-  say(`Contract: ${offer.goods} → ${offer.toName} in ${offer.limit}s for ${offer.reward}c`, 5);
+  say(`Contract: ${offer.goods} → ${offer.toName} via ${offer.routeName}, ${offer.limit}s, ${offer.reward}c`, 5);
 }
 
 function craftKey(index) {
@@ -276,10 +276,11 @@ function update(dt, t) {
 function stageShot(name) {
   s.msgT = 0;
   if (name === 'cover') {
-    const hero = world.isles[7]; // Windmill Crown, Amber Spires
+    const hero = world.isles[19]; // Windmill Crown, Amber Spires
     hero.w = 660; hero.towerH = 450; hero.houses = 3; hero.trees = 6;
     const anchor = { x: hero.x + hero.w * 0.34, y: hero.y - hero.towerH * 0.72 };
     s.campaign.lit = [true, true, false, false, false]; s.campaign.next = 2;
+    stabiliseCluster(world, 0); stabiliseCluster(world, 1);
     s.day = 3; s.hour = 16.75; s.weather = 'gale';
     s.wind = { knots: 28, direction: -1, push: -32, thermalBoost: 1, turbulence: 0.6 };
     s.player = { ...s.player, hp: 84, stamina: 62, vx: 540, vy: 400, facing: 1, gliding: true, grounded: false };
@@ -293,8 +294,9 @@ function stageShot(name) {
     cam.x = anchor.x - 292; cam.y = anchor.y + 72;
   } else if (name === 'worldmap') {
     s.campaign.lit = [true, true, false, false, false]; s.campaign.next = 2;
+    stabiliseCluster(world, 0); stabiliseCluster(world, 1);
     s.day = 5; s.hour = 11; s.weather = 'thermal';
-    s.player.x = world.isles[9].x; s.player.y = world.isles[9].y - 220;
+    s.player.x = world.isles[21].x; s.player.y = world.isles[21].y - 90;
     s.mapOpen = true;
     shotBase = { x: s.player.x, y: s.player.y };
   } else if (name === 'dock') {
@@ -311,8 +313,9 @@ function stageShot(name) {
     s.player.x = shotBase.x; s.player.y = shotBase.y;
     cam.x = dock.x - 175; cam.y = dock.y - 150;
   } else if (name === 'storm') {
-    const last = world.isles[23];
+    const last = world.isles[47];
     s.campaign.lit = [true, true, true, true, true]; s.campaign.next = 5;
+    for (let b = 0; b < 5; b++) stabiliseCluster(world, b);
     s.day = 4; s.hour = 21.5; s.weather = 'ion';
     s.wind = { knots: 38, direction: -1, push: -44, thermalBoost: 0.55, turbulence: 1 };
     s.player = { ...s.player, hp: 71, stamina: 44, vx: 460, vy: 300, facing: 1, gliding: true, grounded: false };

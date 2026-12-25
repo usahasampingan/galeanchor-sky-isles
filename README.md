@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/best-open-world-game-20261224-0000/usahasampingan/galeanchor-sky-isles/rank.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 [![reward](https://make.fun/badge/best-open-world-game-20261224-0000/usahasampingan/galeanchor-sky-isles/reward.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 
-**Tether-swing 24 floating isles, relight 5 beacons, outfly the Stormheart.**
+**Tether-swing 48 floating isles, chart 18 sky-routes, relight 5 beacons, outfly the Stormheart.**
 
 The Stormheart — a rotating column of storm on the horizon — is pulling the
 sky apart, island by island. You are the last sky-courier in the red cloak.
@@ -16,17 +16,25 @@ day. Light all five before the archipelago falls into the cloud sea.
 
 ## The open world
 
-- **24 floating isles in 4 biomes** — Verdant Mesas, Amber Spires (strong
-  thermals), Frost-Cloud Peaks (stamina-draining cold), Stormheart Ruins
-  (lightning, magnetic stone) — generated from a seed (`?seed=`), with
-  market docks, windmill towers, ruins, manta nests and named landmarks.
+- **48 floating isles in 4 biomes** — 12 each in Verdant Mesas, Amber
+  Spires (strong thermals), Frost-Cloud Peaks (stamina-draining cold) and
+  Stormheart Ruins (lightning, magnetic stone) — generated from a seed
+  (`?seed=`), every isle a named landmark, with 8 market docks, windmill
+  towers, ruins and manta nests.
+- **18 named sky-routes (the Sky Atlas)** — Lumen Mail Run, Rotor Lane,
+  Aurora Lane, the Pilgrim Road, the Tempest Long Haul and 13 more lanes
+  joining docks, beacons and landmarks, each measured from the generated
+  isles. Lantern buoys mark them in the sky, the chart and radar draw
+  them, the HUD names the lane you are shadowing, and every courier
+  contract rides one.
 - **Wind-tether + thermal gliding** — pendulum swing physics with momentum
   throws, winching, cloak gliding, rising thermal columns and weather
   shear that genuinely changes how the sky flies.
 - **5-beacon campaign** — each beacon costs biome materials and heals its
   isle cluster on the map; three endings (The Sky Held / Partial Fall /
   The Long Fall) with an S–D grade.
-- **Courier contracts** — timed parcel runs between docks, cargo weight,
+- **Courier contracts** — timed parcel runs along the named sky-routes
+  between docks, cargo weight,
   coins and reputation with three factions (Sky-Guild, Turbine Scrappers,
   Tempest Monks) whose NPCs gossip about the weather and the dark beacons.
 - **Sky-Workbench crafting** — 8 gear recipes from 5 materials (Winch Reel,
@@ -52,7 +60,7 @@ day. Light all five before the archipelago falls into the cloud sea.
 | E | relight beacon / talk to dock folk |
 | C | take or deliver a courier contract at a dock |
 | 1–8 | craft at a dock Sky-Workbench |
-| M | sky chart of all 24 isles |
+| M | sky chart of all 48 isles + 18 sky-routes |
 | B | workbench panel |
 
 Falling into the cloud sea wakes you at the last dock with half your loose

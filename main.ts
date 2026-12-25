@@ -65,7 +65,7 @@ function main(): void {
   writeFileSync(join(outDir, 'dossier.json'), dossier);
 
   console.log('GALEANCHOR — the sky is falling island by island');
-  console.log(`  game: ${game.files} files, ${game.bytes} bytes (24 isles, 4 biomes, 5 beacons)`);
+  console.log(`  game: ${game.files} files, ${game.bytes} bytes (48 isles, 4 biomes, 18 sky-routes, 5 beacons)`);
   for (const shot of shots) console.log(`  screenshot ${shot.name}: ${shot.bytes} bytes`);
   console.log(`  dossier.json: ${dossier.byteLength} bytes`);
   console.log(`  copied game/ + screenshots/ to ${outDir}`);

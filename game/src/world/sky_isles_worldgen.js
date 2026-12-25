@@ -1,6 +1,9 @@
-// GALEANCHOR world generation: 24 floating isles in 4 biomes, fully seeded.
-// The same seed always rebuilds the same sky, so routes, beacons and the
-// courier map match between sessions and the headless verifier.
+// GALEANCHOR world generation: 48 floating isles in 4 biomes (12 each),
+// fully seeded. The same seed always rebuilds the same sky, so the 18
+// named sky-routes, the beacons and the courier chart match between
+// sessions and the headless verifier.
+
+import { chartSkyAtlasRoutes } from './sky_atlas_routes.js';
 
 export const BIOMES = [
   { id: 'verdant', name: 'Verdant Mesas', grass: '#57b24a', rock: '#7a5b3d', dark: '#4c3823', accent: '#ffd94d', resource: 'silk' },
@@ -9,17 +12,28 @@ export const BIOMES = [
   { id: 'storm', name: 'Stormheart Ruins', grass: '#6a5f8f', rock: '#463d5e', dark: '#2c2642', accent: '#c792ff', resource: 'stormglass' },
 ];
 
+// 48 named landmarks, 12 per biome: docks, beacons, nests and the
+// in-between places a courier navigates by.
 const ISLE_NAMES = [
-  'Port Lumen', 'Kitefall Meadow', 'Beacon One — Verdant', 'Sister Mesa', 'Gullrest', 'Tetherpost Nine',
-  'Cinder Dock', 'Windmill Crown', 'Beacon Two — Amber', 'Rotor Hollow', 'Ember Shelf', 'The Long Anvil',
-  'Rime Harbor', 'Glasspine', 'Beacon Three — Frost', 'Hushfall', 'Pale Lantern', 'Shiver Dock',
-  'Monk Steps', 'Iron Choir', 'Beacon Four — Storm', 'Manta Roost', 'Broken Halo', 'Beacon Five — Stormheart',
+  // Verdant Mesas
+  'Port Lumen', 'Kitefall Meadow', 'Gullrest', 'Sister Mesa', 'Beacon One — Verdant', 'Tetherpost Nine',
+  'Cloverstep Hollow', 'Larkspur Reach', 'Bramblewick Dock', 'Honeywind Terraces', 'Manta Perch', 'Verdant Gate',
+  // Amber Spires
+  'Cinder Steps', 'Cinder Dock', 'Rotor Hollow', 'The Long Anvil', 'Beacon Two — Amber', 'Copperveil Shelf',
+  'Sunforge Terraces', 'Windmill Crown', 'Brasswing Dock', 'Ember Shelf', 'Manta Roost', 'Amber Gate',
+  // Frost-Cloud Peaks
+  'Rime Steps', 'Rime Harbor', 'Glasspine', 'Hushfall', 'Beacon Three — Frost', 'Pale Lantern',
+  'Aurora Shelf', 'Frostfeather Roost', 'Shiver Dock', 'Icicle Choir', 'Whiteout Hollow', 'Frost Gate',
+  // Stormheart Ruins
+  'Monk Steps', 'Iron Choir', 'Broken Halo', 'Tempest Shrine', 'Beacon Four — Storm', 'Sundered Steps',
+  'Stormglass Shelf', 'Roost of Teeth', 'Last Lantern Dock', 'Violet Ruins', 'Stormheart Approach', 'Beacon Five — Stormheart',
 ];
 
 // Beacon isles sit at the heart of each biome stretch; the fifth waits in
 // the ruins under the Stormheart itself.
-export const BEACON_ISLES = [2, 8, 14, 20, 23];
-export const DOCK_ISLES = [0, 6, 12, 17];
+export const BEACON_ISLES = [4, 16, 28, 40, 47];
+export const DOCK_ISLES = [0, 8, 13, 20, 25, 32, 37, 44];
+export const ISLES_PER_BIOME = 12;
 export const CLOUD_SEA_Y = 980;
 
 export function seededRandom(seed) {
@@ -36,8 +50,8 @@ export function generateSkyIslesWorld(seed = 7) {
   const rand = seededRandom(seed * 2654435761);
   const isles = [];
   let x = 420;
-  for (let i = 0; i < 24; i++) {
-    const biome = Math.min(3, Math.floor(i / 6));
+  for (let i = 0; i < 48; i++) {
+    const biome = Math.min(3, Math.floor(i / ISLES_PER_BIOME));
     const isBeacon = BEACON_ISLES.includes(i);
     const isDock = DOCK_ISLES.includes(i);
     const w = isBeacon ? 560 : isDock ? 520 : 300 + rand() * 260;
@@ -54,7 +68,7 @@ export function generateSkyIslesWorld(seed = 7) {
       w: Math.round(w),
       depth: Math.round(150 + rand() * 170),
       tilt: 0,
-      stable: i < 11,
+      stable: i < 18,
       beacon: isBeacon ? BEACON_ISLES.indexOf(i) + 1 : 0,
       dock: isDock,
       houses: isDock ? 6 : Math.floor(rand() * 4),
@@ -62,7 +76,7 @@ export function generateSkyIslesWorld(seed = 7) {
       windmill: i % 3 === 1 || isBeacon,
       towerH: isBeacon ? 360 : 190 + rand() * 130,
       ruin: biome === 3 || i % 5 === 4,
-      nest: i === 21 || i === 10 || i === 16,
+      nest: i === 10 || i === 22 || i === 34 || i === 43,
       decorSeed: Math.floor(rand() * 1e9),
       resource: BIOMES[biome].resource,
       anchors: [],
@@ -83,11 +97,12 @@ export function generateSkyIslesWorld(seed = 7) {
       });
     }
     isles.push(isle);
-    x += w / 2 + 430 + rand() * 260 + (i % 6 === 5 ? 260 : 0);
+    x += w / 2 + 360 + rand() * 220 + (i % ISLES_PER_BIOME === ISLES_PER_BIOME - 1 ? 220 : 0);
   }
-  // One whole cluster is already tipping into the cloud sea (map shot).
-  isles[19].tilt = -0.16; isles[19].stable = false;
-  isles[20].tilt = 0.07;
+  // One whole cluster is already tipping into the cloud sea (map shot):
+  // Sundered Steps hangs tilted beside the fourth beacon.
+  isles[41].tilt = -0.16; isles[41].stable = false;
+  isles[40].tilt = 0.07;
   const thermals = [];
   for (let i = 0; i < isles.length - 1; i++) {
     const a = isles[i], b = isles[i + 1];
@@ -98,14 +113,19 @@ export function generateSkyIslesWorld(seed = 7) {
       strength: a.biome === 1 || b.biome === 1 ? 1.5 : 1,
     });
   }
-  return {
+  const world = {
     seed,
     isles,
     thermals,
     width: Math.round(x + 900),
     cloudSeaY: CLOUD_SEA_Y,
-    stormheart: { x: isles[23].x + 1500, y: isles[23].y - 900 },
+    stormheart: { x: isles[47].x + 1500, y: isles[47].y - 900 },
+    routes: [],
   };
+  // The Sky Atlas is measured from the isles just generated, so every
+  // route distance on the chart is a distance in this exact sky.
+  world.routes = chartSkyAtlasRoutes(world);
+  return world;
 }
 
 export function isleSurfaceAt(world, px, py, slack = 26) {

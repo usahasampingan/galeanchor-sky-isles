@@ -9,7 +9,8 @@ import { weatherForDayHour, skyPalette, stormPressure, lightningStrikeChance } f
 import { fireWindTether, swingOnWindTether, releaseTetherThrow, tetherOverloadStep, fallRespawn } from '../game/src/player/wind_tether_swing_physics.js';
 import { glideStep } from '../game/src/player/thermal_glide_controller.js';
 import { createBeaconCampaign, relightBeacon, stabiliseCluster, stableIsleCount, campaignEnding, gradeFor, BEACON_COSTS } from '../game/src/quests/beacon_relight_campaign.js';
-import { dispatchCourierContracts, fastestRouteSeconds, completeContract } from '../game/src/quests/courier_contracts_dispatch.js';
+import { dispatchCourierContracts, fastestRouteSeconds, completeContract, rescueFallenCourier } from '../game/src/quests/courier_contracts_dispatch.js';
+import { dockToDockRoutes, nearestSkyRoute, routesTouchingIsle } from '../game/src/world/sky_atlas_routes.js';
 import { RECIPES, craftAtWorkbench, carryCapacity } from '../game/src/crafting/sky_workbench_recipes.js';
 import { createReputation, adjustReputation, reputationTier } from '../game/src/factions/sky_guild_reputation.js';
 import { spawnMantaFlock, updateMantaFlock, nestCleared } from '../game/src/enemies/sky_manta_flocks.js';
@@ -26,16 +27,49 @@ const again = generateSkyIslesWorld(7);
 const other = generateSkyIslesWorld(8);
 
 // --- Worldgen -------------------------------------------------------------
-check('worldgen: 24 isles', world.isles.length === 24);
-check('worldgen: 4 biomes x6', biomeCounts(world).every((c) => c === 6), biomeCounts(world).join('/'));
-check('worldgen: seed deterministic', JSON.stringify(world.isles) === JSON.stringify(again.isles));
+check('worldgen: 48 isles', world.isles.length === 48);
+check('worldgen: 4 biomes x12', biomeCounts(world).every((c) => c === 12), biomeCounts(world).join('/'));
+check('worldgen: 48 unique landmark names', new Set(world.isles.map((i) => i.name)).size === 48);
+check('worldgen: seed deterministic', JSON.stringify(world.isles) === JSON.stringify(again.isles)
+  && JSON.stringify(world.routes) === JSON.stringify(again.routes));
 check('worldgen: seed changes sky', JSON.stringify(world.isles) !== JSON.stringify(other.isles));
-check('worldgen: 5 beacons + 4 docks', world.isles.filter((i) => i.beacon).length === 5 && world.isles.filter((i) => i.dock).length === 4);
+check('worldgen: 5 beacons + 8 docks', world.isles.filter((i) => i.beacon).length === 5 && world.isles.filter((i) => i.dock).length === 8);
 check('worldgen: every isle has tether anchors', world.isles.every((i) => i.anchors.length >= 3));
-check('worldgen: world far wider than screen', world.width > 1280 * 8, `${world.width}px wide`);
-check('worldgen: thermals between isles', world.thermals.length === 23);
-check('worldgen: collapsing cluster staged', world.isles[19].tilt !== 0 && !world.isles[19].stable);
-check('worldgen: 11/24 stable at start', stableIsleCount(world) === 11, `${stableIsleCount(world)}/24`);
+check('worldgen: world far wider than screen', world.width > 1280 * 16, `${world.width}px wide`);
+check('worldgen: thermals between isles', world.thermals.length === 47);
+check('worldgen: collapsing cluster staged', world.isles[41].tilt !== 0 && !world.isles[41].stable);
+check('worldgen: 18/48 stable at start', stableIsleCount(world) === 18, `${stableIsleCount(world)}/48`);
+
+// --- Sky Atlas: 18 named routes measured from the generated isles ---------
+check('atlas: 18 named sky-routes', world.routes.length === 18
+  && new Set(world.routes.map((r) => r.name)).size === 18);
+check('atlas: every route joins two real isles',
+  world.routes.every((r) => world.isles[r.from] && world.isles[r.to] && r.from !== r.to
+    && r.fromName === world.isles[r.from].name && r.toName === world.isles[r.to].name));
+check('atlas: route distances measured, all positive',
+  world.routes.every((r) => {
+    const a = world.isles[r.from], b = world.isles[r.to];
+    return r.distanceMeters > 0
+      && Math.abs(r.distanceMeters - Math.hypot(b.x - a.x, b.y - a.y) / 4) <= 1
+      && r.flightSeconds > 0;
+  }),
+  `${Math.min(...world.routes.map((r) => r.distanceMeters))}–${Math.max(...world.routes.map((r) => r.distanceMeters))}m`);
+check('atlas: routes touch docks, beacons and landmarks',
+  world.routes.some((r) => world.isles[r.from].dock || world.isles[r.to].dock)
+  && world.routes.some((r) => world.isles[r.from].beacon || world.isles[r.to].beacon)
+  && world.routes.some((r) => !world.isles[r.from].dock && !world.isles[r.from].beacon
+    && !world.isles[r.to].dock && !world.isles[r.to].beacon));
+check('atlas: dock-to-dock lanes exist for contracts', dockToDockRoutes(world.routes).length >= 6,
+  `${dockToDockRoutes(world.routes).length} dock lanes`);
+check('atlas: every beacon sits on a charted route',
+  BEACON_ISLES.every((id) => routesTouchingIsle(world.routes, id).length >= 1));
+{
+  const crown = world.isles[19];
+  const near = nearestSkyRoute(world, crown.x, crown.y - crown.towerH * 0.6);
+  check('atlas: nearest route at Windmill Crown is a Crown lane',
+    near && (near.route.from === 19 || near.route.to === 19) && near.distanceMeters < 40,
+    near ? `${near.route.name} ${near.distanceMeters}m` : 'none');
+}
 
 // --- Reachability: beacons in sequence with growing gear ------------------
 for (let b = 0; b < 5; b++) {
@@ -43,9 +77,9 @@ for (let b = 0; b < 5; b++) {
   const tier = Math.min(4, b);
   const reach = reachableIsles(world, from, tier);
   check(`reachability: beacon #${b + 1} reachable at gear tier ${tier}`, reach.has(BEACON_ISLES[b]),
-    `${reach.size}/24 isles in range`);
+    `${reach.size}/48 isles in range`);
 }
-check('reachability: no orphan isles at max tier', reachableIsles(world, 0, 4).size === 24);
+check('reachability: no orphan isles at max tier', reachableIsles(world, 0, 4).size === 48);
 check('reachability: anchor finder respects range',
   nearestAnchor(world, world.isles[0].x, world.isles[0].y - 60, 600) !== null &&
   nearestAnchor(world, -5000, -5000, 300) === null);
@@ -123,7 +157,9 @@ check('reachability: anchor finder respects range',
   check('campaign: missing materials refused', !relightBeacon(poor, { windcell: 0, silk: 0 }, 0).ok);
   const w2 = generateSkyIslesWorld(7);
   stabiliseCluster(w2, 3);
-  check('campaign: lighting heals its cluster', w2.isles[19].stable && w2.isles[19].tilt === 0);
+  check('campaign: lighting heals its cluster', w2.isles[41].stable && w2.isles[41].tilt === 0);
+  for (let b = 0; b < 5; b++) stabiliseCluster(w2, b);
+  check('campaign: five beacons stabilise all 48 isles', stableIsleCount(w2) === 48);
   // Materials for each beacon exist in the world before it is needed.
   const supply = {};
   for (const isle of world.isles) for (const n of isle.nodes) supply[n.kind] = (supply[n.kind] ?? 0) + 1;
@@ -144,7 +180,14 @@ check('reachability: anchor finder respects range',
   const rand = () => { seedState = (seedState * 1103515245 + 12345) % 2147483648; return seedState / 2147483648; };
   const contracts = dispatchCourierContracts(world, 2, rand);
   check('contracts: board offers 3 dock-to-dock runs',
-    contracts.length === 3 && contracts.every((c) => c.from !== c.to && c.reward > 0));
+    contracts.length === 3 && contracts.every((c) => c.from !== c.to && c.reward > 0
+      && world.isles[c.from].dock && world.isles[c.to].dock));
+  check('contracts: every run rides a named sky-route',
+    contracts.every((c) => world.routes.some((r) => r.name === c.routeName
+      && ((r.from === c.from && r.to === c.to) || (r.from === c.to && r.to === c.from)))),
+    contracts.map((c) => c.routeName).join(' · '));
+  check('contracts: rescue target is a real isle',
+    (() => { const r = rescueFallenCourier(world, rand); return world.isles[r.isle]?.name === r.name; })());
   check('contracts: limits beat fastest route',
     contracts.every((c) => c.limit > fastestRouteSeconds(world, c.from, c.to) * 1.6));
   const c = contracts[0];

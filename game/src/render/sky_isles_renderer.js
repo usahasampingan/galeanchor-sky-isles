@@ -8,6 +8,7 @@ import { skyPalette } from '../world/atmosphere_cycle_weather.js';
 import { windRibbonPoints } from '../world/wind_field_simulation.js';
 import { cloakPose } from '../player/thermal_glide_controller.js';
 import { drawHudCompassQuestTracker, drawWorkbenchPanel, drawWorldMapPanel, panel, text } from '../ui/hud_compass_quest_tracker.js';
+import { ROUTE_KIND_COLORS } from '../world/sky_atlas_routes.js';
 
 export function renderSkyIslesWorld(ctx, W, H, world, s, cam, t) {
   if (s.mapOpen) { drawWorldMap(ctx, W, H, world, s, t); return; }
@@ -15,6 +16,7 @@ export function renderSkyIslesWorld(ctx, W, H, world, s, cam, t) {
   drawSky(ctx, W, H, pal, s, cam, t);
   drawStormheartPillar(ctx, W, H, world, s, cam, t, pal);
   drawFarIsles(ctx, W, H, world, cam, pal);
+  drawSkyRouteBuoys(ctx, W, H, world, cam, t);
   drawCloudLayer(ctx, W, H, cam, 0.42, H * 0.62, pal.cloud, 0.5, t);
   // Thermals as rising white ribbons between isles.
   for (const th of world.thermals) {
@@ -111,7 +113,17 @@ function drawStormheartPillar(ctx, W, H, world, s, cam, t, pal) {
     ctx.stroke();
   }
   if (Math.sin(t * 9) > 0.55) drawLightningBolt(ctx, px + Math.sin(t * 31) * 30, topY + 30, px - 24, baseY - 130, '#cfe9ff', 3.5);
-  text(ctx, 'STORMHEART', px, topY - 16, 24, '#e3ccff', 'center');
+  // Label rides the pillar top, but never slides under the HUD: the
+  // quest panel ends at y=134 (the ion tether warning at y=200), so
+  // the label baseline is clamped clear of both, on a dark pill so it
+  // stays readable over isles. With the workbench open the panel owns
+  // the right side, so the label steps aside instead of hiding behind it.
+  if (!s.benchOpen) {
+    const hudClearY = s.tether && s.weather === 'ion' ? 234 : 168;
+    const labelY = Math.max(topY - 16, hudClearY);
+    panel(ctx, px - 94, labelY - 31, 188, 42, 0.42);
+    text(ctx, 'STORMHEART', px, labelY, 24, '#e3ccff', 'center');
+  }
   ctx.restore();
 }
 
@@ -130,20 +142,21 @@ export function drawLightningBolt(ctx, x1, y1, x2, y2, color, width) {
 }
 
 function drawFarIsles(ctx, W, H, world, cam, pal) {
-  // Distant floating isles, atmospheric and sparse: a flat grassy crown,
-  // a rock underside tapering to a point with strata bands, and one to
-  // three tiny trees or a mini tower on top — never bowl silhouettes.
+  // Distant floating isles in three haze layers: the archipelago must
+  // feel like 48 isles deep, not a stage flat. Flat grassy crown, rock
+  // underside tapering to a point with strata bands, tiny trees or a
+  // mini tower on top — never bowl silhouettes.
   ctx.save();
-  for (let layer = 0; layer < 2; layer++) {
-    const par = layer === 0 ? 0.14 : 0.27;
+  for (let layer = 0; layer < 3; layer++) {
+    const par = [0.09, 0.17, 0.27][layer];
     const rand = seededRandom(400 + layer * 77);
-    const a = layer === 0 ? 0.34 : 0.5; // haze: far layer paler
-    const count = layer === 0 ? 8 : 7;
+    const a = [0.22, 0.36, 0.5][layer]; // haze: far layer paler
+    const count = [12, 10, 9][layer];
     for (let i = 0; i < count; i++) {
       const span = W + 560;
       let x = (rand() * span * 2 - cam.x * par) % span; if (x < -300) x += span;
-      const y = 150 + rand() * H * 0.42 - cam.y * par * 0.35;
-      const w = (layer === 0 ? 85 : 115) + rand() * (layer === 0 ? 95 : 125);
+      const y = 130 + rand() * H * 0.46 - cam.y * par * 0.35;
+      const w = [62, 88, 115][layer] + rand() * [72, 96, 125][layer];
       const d = w * (0.34 + rand() * 0.14); // underside depth
       const tipX = x + (rand() - 0.5) * w * 0.16;
       // Rock underside: near-vertical shoulders curving to a root point.
@@ -189,6 +202,48 @@ function drawFarIsles(ctx, W, H, world, cam, pal) {
         ctx.fillStyle = `rgba(150,74,54,${a + 0.2})`;
         ctx.beginPath(); ctx.moveTo(tx - 9, y - th); ctx.lineTo(tx, y - th - 12); ctx.lineTo(tx + 9, y - th); ctx.closePath(); ctx.fill();
       }
+    }
+  }
+  ctx.restore();
+}
+
+function drawSkyRouteBuoys(ctx, W, H, world, cam, t) {
+  // The 18 charted routes are marked in the sky itself: a faint dashed
+  // lane between tower tops with floating lantern buoys, so a courier
+  // can follow the atlas without opening the chart.
+  ctx.save();
+  for (const route of world.routes) {
+    const a = world.isles[route.from], b = world.isles[route.to];
+    const ax = a.x - cam.x + W / 2, ay = a.y - a.towerH * 0.6 - cam.y + H / 2;
+    const bx = b.x - cam.x + W / 2, by = b.y - b.towerH * 0.6 - cam.y + H / 2;
+    if (Math.max(ax, bx) < -80 || Math.min(ax, bx) > W + 80) continue;
+    if (Math.max(ay, by) < -160 || Math.min(ay, by) > H + 80) continue;
+    const color = ROUTE_KIND_COLORS[route.kind];
+    ctx.strokeStyle = color + '59';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([14, 12]);
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.quadraticCurveTo((ax + bx) / 2, Math.min(ay, by) - 70, bx, by);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Lantern buoys strung along the lane, bobbing on the wind.
+    const span = Math.hypot(bx - ax, by - ay);
+    const buoys = Math.max(1, Math.floor(span / 430));
+    for (let i = 1; i <= buoys; i++) {
+      const f = i / (buoys + 1);
+      const qx = (1 - f) * (1 - f) * ax + 2 * (1 - f) * f * ((ax + bx) / 2) + f * f * bx;
+      const qy = (1 - f) * (1 - f) * ay + 2 * (1 - f) * f * (Math.min(ay, by) - 70) + f * f * by
+        + Math.sin(t * 1.8 + i * 1.7 + route.id) * 7;
+      if (qx < -40 || qx > W + 40) continue;
+      ctx.fillStyle = color;
+      ctx.shadowColor = color; ctx.shadowBlur = 13;
+      ctx.beginPath();
+      ctx.moveTo(qx, qy - 13); ctx.lineTo(qx + 9, qy); ctx.lineTo(qx, qy + 13); ctx.lineTo(qx - 9, qy);
+      ctx.closePath(); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(40,30,20,0.65)'; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(qx, qy + 13); ctx.lineTo(qx, qy + 30); ctx.stroke();
     }
   }
   ctx.restore();
@@ -851,23 +906,32 @@ export function drawWorldMap(ctx, W, H, world, s, t) {
   const g = ctx.createLinearGradient(0, 0, 0, H);
   g.addColorStop(0, '#1c3a66'); g.addColorStop(0.6, '#3d6fb8'); g.addColorStop(1, '#e8a06a');
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  text(ctx, 'GALEANCHOR · SKY CHART OF THE 24 ISLES', 34, 52, 34, '#ffd94d');
+  // Haze isles behind the chart so the atlas sky is never empty.
+  drawFarIsles(ctx, W, H, world, { x: 2600, y: -140 }, null);
+  text(ctx, `GALEANCHOR · SKY CHART — ${world.isles.length} ISLES · ${world.routes.length} SKY-ROUTES`, 34, 52, 33, '#ffd94d');
   const mx = (x) => 70 + (x / world.width) * (W - 140);
-  const my = (y) => 470 + y * 0.24;
+  const my = (y) => 455 + y * 0.27;
   // Cloud sea strip.
   for (let i = 0; i < 16; i++) cloudPuff(ctx, 60 + i * 82, H - 56 + (i % 3) * 16, 74, '#ffe6b0', 0.9);
-  // Courier route.
+  // The 18 named sky-routes of the atlas, arcing between their isles
+  // and coloured by kind — the same lines the buoys mark in the sky.
   ctx.save();
-  ctx.strokeStyle = '#ffd94d'; ctx.lineWidth = 4; ctx.setLineDash([12, 9]);
-  ctx.beginPath();
-  world.isles.forEach((isle, i) => {
-    if (i === 0) ctx.moveTo(mx(isle.x), my(isle.y));
-    else ctx.quadraticCurveTo(mx(isle.x) - 26, my(isle.y) - 44, mx(isle.x), my(isle.y));
-  });
-  ctx.stroke(); ctx.restore();
+  ctx.lineWidth = 3; ctx.setLineDash([10, 8]);
+  for (const route of world.routes) {
+    const a = world.isles[route.from], b = world.isles[route.to];
+    ctx.strokeStyle = ROUTE_KIND_COLORS[route.kind] + 'd9';
+    ctx.beginPath();
+    ctx.moveTo(mx(a.x), my(a.y) - 16);
+    ctx.quadraticCurveTo(mx(route.midX), my(route.midY) - 64, mx(b.x), my(b.y) - 16);
+    ctx.stroke();
+  }
+  ctx.restore();
   world.isles.forEach((isle, idx) => {
     const x = mx(isle.x), y = my(isle.y), b = BIOMES[isle.biome];
     ctx.save(); ctx.translate(x, y); ctx.rotate(isle.tilt);
+    // 48 isles share the chart width, so each glyph is drawn at atlas
+    // scale — crown, trees, house and tower still read as an isle.
+    ctx.scale(0.72, 0.82);
     if (isle.beacon && s.campaign.lit[isle.beacon - 1]) {
       const lg = ctx.createLinearGradient(0, -240, 0, 0);
       lg.addColorStop(0, 'rgba(255,205,64,0)'); lg.addColorStop(1, 'rgba(255,205,64,0.85)');
@@ -903,30 +967,37 @@ export function drawWorldMap(ctx, W, H, world, s, t) {
     ctx.beginPath(); ctx.arc(0, -46, isle.beacon ? 8 : 4.5, 0, 6.29); ctx.fill();
     ctx.restore();
   });
-  // Labels last so no isle paints over a neighbour's name. The crowded
-  // Beacon #3 / Shiver Dock pair is nudged apart so names never collide.
+  // Route name tags on the short-named lanes, sitting above their arcs.
+  for (const route of world.routes) {
+    if (!['Rotor Lane', 'Aurora Lane', 'Pilgrim Road'].includes(route.name)) continue;
+    text(ctx, route.name, mx(route.midX), my(route.midY) - 66, 17, ROUTE_KIND_COLORS[route.kind], 'center');
+  }
+  // Labels last so no isle paints over a neighbour's name. Beacon names
+  // ride above their towers in gold; dock names stagger over two rows
+  // below, so the thirteen labels never share a line with a rival.
+  let dockRow = 0;
   for (const isle of world.isles) {
-    if (isle.beacon || isle.dock) {
-      let dx = 0, dy = 62;
-      if (isle.beacon === 3) { dx = -42; dy = 58; }
-      if (isle.name === 'Shiver Dock') { dx = 46; dy = 54; }
-      text(ctx, isle.beacon ? `BEACON #${isle.beacon}` : isle.name, mx(isle.x) + dx, my(isle.y) + dy, 19,
-        isle.beacon ? '#ffd94d' : '#ffffff', 'center');
+    if (isle.beacon) {
+      text(ctx, `BEACON #${isle.beacon}`, mx(isle.x), my(isle.y) - 52, 18, '#ffd94d', 'center');
+    } else if (isle.dock) {
+      const dy = 46 + (dockRow % 2) * 28;
+      dockRow++;
+      text(ctx, isle.name, mx(isle.x), my(isle.y) + dy, 17, '#ffffff', 'center');
     }
   }
   // Biome labels along the top, clear of the stats panel.
-  const biomeX = [0.11, 0.35, 0.58, 0.84];
+  const biomeX = [0.13, 0.38, 0.62, 0.86];
   BIOMES.forEach((b, i) => text(ctx, b.name.toUpperCase(), W * biomeX[i], 82, 23, '#ffffff', 'center'));
   // Collapsing cluster callout, under its tilted isle.
-  const falling = world.isles[19];
-  text(ctx, '⚠ CLUSTER FALLING', mx(falling.x) - 30, my(falling.y) + 108, 21, '#ffb0b0', 'center');
+  const falling = world.isles.find((i) => i.tilt < -0.1) ?? world.isles[41];
+  text(ctx, '⚠ CLUSTER FALLING', mx(falling.x), my(falling.y) + 104, 21, '#ffb0b0', 'center');
   // Player marker.
   const px = mx(s.player.x), py = my(s.player.y);
   ctx.fillStyle = '#ff4040';
   ctx.beginPath(); ctx.arc(px, py - 14, 10, 0, 6.29); ctx.fill();
   text(ctx, 'YOU', px, py - 34, 20, '#ff8080', 'center');
   drawWorldMapPanel(ctx, W, H, world, s);
-  panel(ctx, 30, H - 118, 620, 88, 0.66);
-  text(ctx, 'Route: Port Lumen → 5 beacons → Stormheart', 50, H - 76, 24, '#ffe6b0');
+  panel(ctx, 30, H - 118, 700, 88, 0.66);
+  text(ctx, `${world.routes.length} named sky-routes · gold dock runs · cyan thermal lanes`, 50, H - 76, 23, '#ffe6b0');
   text(ctx, 'M closes chart · tether the towers, glide the thermals', 50, H - 42, 21, '#bdf3ff', 'left', 600);
 }
